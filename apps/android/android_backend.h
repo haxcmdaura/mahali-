@@ -12,11 +12,13 @@ class AndroidBackend : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList products READ products NOTIFY productsChanged)
+    Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
 
 public:
     explicit AndroidBackend(app::data::Database& db, QObject* parent = nullptr);
 
     QVariantList products() const;
+    QString lastError() const;
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void syncProducts(const QString& serverUrl, const QString& key);
@@ -30,9 +32,13 @@ public:
 signals:
     void productsChanged();
     void syncStatusChanged(const QString& status);
+    void lastErrorChanged();
 
 private:
+    void setLastError(const QString& error);
+
     app::data::Database& m_db;
     QVariantList m_cache;
+    QString m_lastError;
 };
 

@@ -178,3 +178,19 @@ target_link_libraries(tst_update
         Qt${QT_VERSION_MAJOR}::Test)
 
 add_test(NAME update COMMAND tst_update)
+
+add_executable(tst_android_backend
+    tst_android_backend.cpp
+    ${CMAKE_SOURCE_DIR}/apps/android/android_backend.cpp
+    ${CMAKE_SOURCE_DIR}/apps/android/android_backend.h)
+target_include_directories(tst_android_backend
+    PRIVATE
+        ${CMAKE_SOURCE_DIR}/apps/android)
+target_link_libraries(tst_android_backend
+    PRIVATE
+        mahali-core
+        mahali-data
+        mahali-network
+        Qt${QT_VERSION_MAJOR}::Test
+        Qt${QT_VERSION_MAJOR}::Network)
+add_test(NAME android_backend COMMAND tst_android_backend)

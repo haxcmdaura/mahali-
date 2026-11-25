@@ -438,7 +438,9 @@ Page {
         target: backend
         function onSyncStatusChanged(status) {
             root.lastBackendStatus = status
-            syncStatusLabel.text = status
+            syncStatusLabel.text = backend.lastError.length > 0
+                ? qsTr("Sync failed: ") + backend.lastError
+                : status
         }
     }
 }

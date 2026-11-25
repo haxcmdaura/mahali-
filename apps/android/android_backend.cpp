@@ -1,12 +1,14 @@
 #include "android_backend.h"
 
 #include <QDateTime>
+#include <QDebug>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
 #include <QNetworkReply>
 #include <QNetworkRequest>
+#include <QSqlError>
 #include <QSqlQuery>
 #include <QUrl>
 
@@ -43,6 +45,20 @@ QVariantList AndroidBackend::products() const
     return m_cache;
 }
 
+QString AndroidBackend::lastError() const
+{
+    return m_lastError;
+}
+
+void AndroidBackend::setLastError(const QString& error)
+{
+    if (m_lastError == error) {
+        return;
+    }
+    m_lastError = error;
+    emit lastErrorChanged();
+}
+
 void AndroidBackend::refresh()
 {
     app::data::ProductRepository repo(m_db);
@@ -71,6 +87,7 @@ void AndroidBackend::refresh()
 
 void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
 {
+    setLastError(QString());
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QUrl url(serverUrl + QStringLiteral("/api/products"));
     QNetworkRequest request(url);
@@ -82,41 +99,56 @@ void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
         manager->deleteLater();
 
         if (reply->error() != QNetworkReply::NoError) {
-            emit syncStatusChanged(QStringLiteral("Sync failed: ") + reply->errorString());
+            setLastError(reply->errorString());
+            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(m_lastError));
             return;
         }
 
         if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
-            emit syncStatusChanged(QStringLiteral("Sync failed: HTTP %1")
-                                       .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()));
+            setLastError(QStringLiteral("HTTP %1")
+                             .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()));
+            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(m_lastError));
             return;
         }
 
         const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
         if (!doc.isArray()) {
-            emit syncStatusChanged(QStringLiteral("Sync failed: invalid response"));
+            setLastError(QStringLiteral("invalid response"));
+            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(m_lastError));
             return;
         }
 
         const QJsonArray arr = doc.array();
         if (!m_db.beginWriteTransaction()) {
-            emit syncStatusChanged(QStringLiteral("Sync failed: could not start transaction"));
+            setLastError(m_db.lastError());
+            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(m_lastError));
             return;
         }
 
         QSqlQuery clear(m_db.handle());
         if (!clear.exec(QStringLiteral("DELETE FROM products"))) {
+            const QString detail = clear.lastError().text();
+            qWarning() << "android product sync: clear products failed:" << detail;
             m_db.rollback();
-            emit syncStatusChanged(QStringLiteral("Sync failed: clear products"));
+            setLastError(detail);
+            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(detail));
             return;
         }
 
         QSqlQuery insert(m_db.handle());
-        insert.prepare(QStringLiteral("INSERT INTO products (id, barcode, name, sale_price_cents, cost_price_cents, quantity, unit, sold_by_weight, pieces_per_package, package_name) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        insert.prepare(QStringLiteral(
+            "INSERT INTO products (id, barcode, name, sale_price_cents, cost_price_cents, "
+            "quantity, unit, sold_by_weight, pieces_per_package, package_name, "
+            "is_quick_item, restock_days, last_restocked_at) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
         for (const QJsonValue& v : arr) {
             const QJsonObject obj = v.toObject();
+            // "No barcode" reaches the phone as an empty string, but the column
+            // is UNIQUE: binding "" lets exactly one such product in and makes
+            // the next one fail the whole sync. The desktop stores it as NULL.
+            const QString barcode = obj.value(QStringLiteral("barcode")).toString();
             insert.addBindValue(obj.value(QStringLiteral("id")).toInt());
-            insert.addBindValue(obj.value(QStringLiteral("barcode")).toString());
+            insert.addBindValue(barcode.trimmed().isEmpty() ? QVariant{} : QVariant{barcode});
             insert.addBindValue(obj.value(QStringLiteral("name")).toString());
             insert.addBindValue(obj.value(QStringLiteral("salePriceCents")).toVariant().toLongLong());
             insert.addBindValue(obj.value(QStringLiteral("costPriceCents")).toVariant().toLongLong());
@@ -125,15 +157,22 @@ void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
             insert.addBindValue(obj.value(QStringLiteral("soldByWeight")).toBool() ? 1 : 0);
             insert.addBindValue(obj.value(QStringLiteral("piecesPerPackage")).toInt());
             insert.addBindValue(obj.value(QStringLiteral("packageName")).toString());
+            insert.addBindValue(obj.value(QStringLiteral("isQuickItem")).toBool() ? 1 : 0);
+            insert.addBindValue(obj.value(QStringLiteral("restockDays")).toInt(1));
+            insert.addBindValue(obj.value(QStringLiteral("lastRestockedAt")).toString());
             if (!insert.exec()) {
+                const QString detail = insert.lastError().text();
+                qWarning() << "android product sync: insert failed:" << detail;
                 m_db.rollback();
-                emit syncStatusChanged(QStringLiteral("Sync failed: insert product"));
+                setLastError(detail);
+                emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(detail));
                 return;
             }
         }
 
         if (!m_db.commit()) {
-            emit syncStatusChanged(QStringLiteral("Sync failed: commit"));
+            setLastError(m_db.lastError());
+            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(m_lastError));
             return;
         }
 

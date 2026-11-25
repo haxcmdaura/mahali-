@@ -114,6 +114,9 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObje
                            obj.insert(QStringLiteral("soldByWeight"), product.soldByWeight);
                            obj.insert(QStringLiteral("piecesPerPackage"), product.piecesPerPackage);
                            obj.insert(QStringLiteral("packageName"), product.packageName);
+                           obj.insert(QStringLiteral("isQuickItem"), product.isQuickItem);
+                           obj.insert(QStringLiteral("restockDays"), product.restockDays);
+                           obj.insert(QStringLiteral("lastRestockedAt"), product.lastRestockedAt);
                            array.append(obj);
                        }
                        responder.write(QJsonDocument(array), QHttpServerResponder::StatusCode::Ok);
