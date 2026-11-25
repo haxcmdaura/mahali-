@@ -3,6 +3,7 @@
 #include <QGuiApplication>
 #include <QQmlApplicationEngine>
 #include <QQmlContext>
+#include <QQuickStyle>
 #include <QStandardPaths>
 #include <QtGlobal>
 
@@ -18,6 +19,12 @@ int main(int argc, char* argv[])
     QGuiApplication app(argc, argv);
     app.setApplicationName(QStringLiteral("mahali"));
     app.setOrganizationName(QStringLiteral("mahali"));
+
+    // Pin the style before any QML is loaded. Left to the platform default,
+    // Qt resolves QtQuick.Controls to the native style (Windows/macOS/iOS) and
+    // the QML tooling reports imports the Android/desktop build cannot satisfy.
+    // Material is bundled with Qt Quick Controls 2 on every platform.
+    QQuickStyle::setStyle(QStringLiteral("Material"));
 
     // A real install keeps its data in the app-data folder; argv[1] exists so
     // a developer can point a device build at a database pulled from a till.
