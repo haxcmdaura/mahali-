@@ -12,6 +12,18 @@
 
 namespace app::network {
 
+namespace {
+
+// JSON text fields must never be null: the phone's columns are NOT NULL and a
+// null QString serializes as null on some Qt paths. An empty string is the
+// "nothing stored" value the schema uses for every text column.
+QString textOrEmpty(const QString& value)
+{
+    return value.isNull() ? QStringLiteral("") : value;
+}
+
+} // namespace
+
 SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObject* parent)
     : QObject(parent)
     , m_db(db)
@@ -105,18 +117,22 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObje
                        for (const core::Product& product : products) {
                            QJsonObject obj;
                            obj.insert(QStringLiteral("id"), product.id);
-                           obj.insert(QStringLiteral("barcode"), product.barcode);
-                           obj.insert(QStringLiteral("name"), product.name);
-                           obj.insert(QStringLiteral("salePriceCents"), static_cast<double>(product.salePriceCents));
+                           obj.insert(QStringLiteral("barcode"), textOrEmpty(product.barcode));
+                           obj.insert(QStringLiteral("name"), textOrEmpty(product.name));
                            obj.insert(QStringLiteral("costPriceCents"), static_cast<double>(product.costPriceCents));
+                           obj.insert(QStringLiteral("salePriceCents"), static_cast<double>(product.salePriceCents));
                            obj.insert(QStringLiteral("quantity"), static_cast<double>(product.quantity));
-                           obj.insert(QStringLiteral("unit"), product.unit);
+                           obj.insert(QStringLiteral("unit"), textOrEmpty(product.unit));
+                           obj.insert(QStringLiteral("packageSize"), product.packageSize);
+                           obj.insert(QStringLiteral("active"), product.active);
                            obj.insert(QStringLiteral("soldByWeight"), product.soldByWeight);
+                           obj.insert(QStringLiteral("packageName"), textOrEmpty(product.packageName));
                            obj.insert(QStringLiteral("piecesPerPackage"), product.piecesPerPackage);
-                           obj.insert(QStringLiteral("packageName"), product.packageName);
+                           obj.insert(QStringLiteral("packageBarcode"), textOrEmpty(product.packageBarcode));
+                           obj.insert(QStringLiteral("packageCostCents"), static_cast<double>(product.packageCostCents));
                            obj.insert(QStringLiteral("isQuickItem"), product.isQuickItem);
                            obj.insert(QStringLiteral("restockDays"), product.restockDays);
-                           obj.insert(QStringLiteral("lastRestockedAt"), product.lastRestockedAt);
+                           obj.insert(QStringLiteral("lastRestockedAt"), textOrEmpty(product.lastRestockedAt));
                            array.append(obj);
                        }
                        responder.write(QJsonDocument(array), QHttpServerResponder::StatusCode::Ok);

@@ -32,6 +32,23 @@ namespace {
 // this is the shell.
 constexpr int kMaxProducts = 200;
 
+// A missing or JSON-null text field must become "" rather than a null QString:
+// the products columns are NOT NULL and binding a null variant is exactly what
+// turns one sparse row into "insert product" for the whole pull.
+QString textOrEmpty(const QJsonValue& value)
+{
+    const QString text = value.toString();
+    return text.isNull() ? QStringLiteral("") : text;
+}
+
+// Barcodes are the one nullable text pair. The columns are UNIQUE, so "no
+// barcode" has to be SQL NULL -- exactly one blank string would be allowed.
+QVariant optionalText(const QJsonValue& value)
+{
+    const QString text = value.toString();
+    return text.trimmed().isEmpty() ? QVariant{} : QVariant{text};
+}
+
 } // namespace
 
 AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
@@ -137,29 +154,30 @@ void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
 
         QSqlQuery insert(m_db.handle());
         insert.prepare(QStringLiteral(
-            "INSERT INTO products (id, barcode, name, sale_price_cents, cost_price_cents, "
-            "quantity, unit, sold_by_weight, pieces_per_package, package_name, "
+            "INSERT INTO products (id, barcode, name, cost_price_cents, sale_price_cents, "
+            "quantity, unit, package_size, active, sold_by_weight, package_name, "
+            "pieces_per_package, package_barcode, package_cost_cents, "
             "is_quick_item, restock_days, last_restocked_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
         for (const QJsonValue& v : arr) {
             const QJsonObject obj = v.toObject();
-            // "No barcode" reaches the phone as an empty string, but the column
-            // is UNIQUE: binding "" lets exactly one such product in and makes
-            // the next one fail the whole sync. The desktop stores it as NULL.
-            const QString barcode = obj.value(QStringLiteral("barcode")).toString();
             insert.addBindValue(obj.value(QStringLiteral("id")).toInt());
-            insert.addBindValue(barcode.trimmed().isEmpty() ? QVariant{} : QVariant{barcode});
-            insert.addBindValue(obj.value(QStringLiteral("name")).toString());
-            insert.addBindValue(obj.value(QStringLiteral("salePriceCents")).toVariant().toLongLong());
+            insert.addBindValue(optionalText(obj.value(QStringLiteral("barcode"))));
+            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("name"))));
             insert.addBindValue(obj.value(QStringLiteral("costPriceCents")).toVariant().toLongLong());
+            insert.addBindValue(obj.value(QStringLiteral("salePriceCents")).toVariant().toLongLong());
             insert.addBindValue(obj.value(QStringLiteral("quantity")).toVariant().toLongLong());
-            insert.addBindValue(obj.value(QStringLiteral("unit")).toString());
+            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("unit"))));
+            insert.addBindValue(obj.value(QStringLiteral("packageSize")).toInt(0));
+            insert.addBindValue(obj.value(QStringLiteral("active")).toBool() ? 1 : 0);
             insert.addBindValue(obj.value(QStringLiteral("soldByWeight")).toBool() ? 1 : 0);
-            insert.addBindValue(obj.value(QStringLiteral("piecesPerPackage")).toInt());
-            insert.addBindValue(obj.value(QStringLiteral("packageName")).toString());
+            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("packageName"))));
+            insert.addBindValue(obj.value(QStringLiteral("piecesPerPackage")).toInt(0));
+            insert.addBindValue(optionalText(obj.value(QStringLiteral("packageBarcode"))));
+            insert.addBindValue(obj.value(QStringLiteral("packageCostCents")).toVariant().toLongLong());
             insert.addBindValue(obj.value(QStringLiteral("isQuickItem")).toBool() ? 1 : 0);
-            insert.addBindValue(obj.value(QStringLiteral("restockDays")).toInt(1));
-            insert.addBindValue(obj.value(QStringLiteral("lastRestockedAt")).toString());
+            insert.addBindValue(obj.value(QStringLiteral("restockDays")).toInt(0));
+            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("lastRestockedAt"))));
             if (!insert.exec()) {
                 const QString detail = insert.lastError().text();
                 qWarning() << "android product sync: insert failed:" << detail;
