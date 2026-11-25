@@ -28,7 +28,18 @@ public:
 
     ServerController(app::data::Database& db, const QByteArray& hmacKey, QObject* parent = nullptr);
 
-    // Listens on all interfaces (the shop LAN) on an OS-assigned port.
+    // The port the phone is told to use unless the shop overrides sync_port.
+    static constexpr quint16 kDefaultPort = 8080;
+
+    // The configured port, or the default when sync_port is absent or invalid.
+    static quint16 configuredPort(app::data::Database& db);
+
+    // First non-loopback IPv4 address, or loopback when the machine has none.
+    // Shown beside the sync key so the phone can be paired without guesswork.
+    static QString localIpAddress();
+
+    // Listens on all interfaces (the shop LAN), on the configured port. If that
+    // port is taken, logs the failure and falls back to an OS-assigned one.
     bool start();
     bool startAt(quint16 port);
     void stop();

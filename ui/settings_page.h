@@ -71,6 +71,8 @@ private:
     QCheckBox* m_zakat;
     QLineEdit* m_zakatDate;
     QLineEdit* m_syncKey;
+    QLabel* m_syncAddress = nullptr;
+    QLabel* m_syncPort = nullptr;
     QComboBox* m_theme;
     QComboBox* m_language;
     QComboBox* m_receiptPaperSize;

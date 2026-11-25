@@ -33,6 +33,7 @@
 #include "data/sync_key.h"
 
 #include "format_utils.h"
+#include "server_controller.h"
 #include "theme.h"
 #include "widgets/app_icon.h"
 #include "widgets/page_header.h"
@@ -76,6 +77,12 @@ SettingsPage::SettingsPage(app::data::Database& db, QWidget* parent)
     m_zakatDate->setPlaceholderText(QStringLiteral("YYYY-MM-DD"));
     m_syncKey = new QLineEdit;
     m_syncKey->setEchoMode(QLineEdit::Password);
+    m_syncAddress = new QLabel;
+    m_syncAddress->setObjectName(QStringLiteral("syncServerIpLabel"));
+    m_syncAddress->setTextInteractionFlags(Qt::TextSelectableByMouse);
+    m_syncPort = new QLabel;
+    m_syncPort->setObjectName(QStringLiteral("syncServerPortLabel"));
+    m_syncPort->setTextInteractionFlags(Qt::TextSelectableByMouse);
 
     m_theme = new QComboBox;
     m_theme->addItem(tr("فاتح"), QStringLiteral("light"));
@@ -155,6 +162,8 @@ SettingsPage::SettingsPage(app::data::Database& db, QWidget* parent)
     form->addRow(caption(tr("السمة:")), m_theme);
     form->addRow(caption(tr("اللغة:")), m_language);
     form->addRow(caption(tr("مفتاح المزامنة (يتطلب إعادة تشغيل):")), m_syncKey);
+    form->addRow(m_syncAddress);
+    form->addRow(m_syncPort);
 
     // The printer is what decides these, not the till: the same sale printed
     // on a 58mm roll and on an A4 sheet carries the same figures. Storing the
@@ -524,6 +533,10 @@ void SettingsPage::refresh()
     // actually signs with. On a first launch that mints and persists it right
     // here; on every later launch main() already did, so this reads back.
     m_syncKey->setText(QString::fromUtf8(data::SyncKey::ensure(m_db)));
+    m_syncAddress->setText(tr("عنوان IP للكمبيوتر: %1")
+                               .arg(ServerController::localIpAddress()));
+    m_syncPort->setText(tr("المنفذ (Port): %1")
+                            .arg(ServerController::configuredPort(m_db)));
     // Blocked for the same reason as the language below: restoring the stored
     // value is not a change the operator made, and letting the handler run would
     // re-apply the theme and re-announce it every time the page is opened.

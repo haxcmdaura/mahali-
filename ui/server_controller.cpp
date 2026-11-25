@@ -1,12 +1,16 @@
 #include "server_controller.h"
 
+#include <QAbstractSocket>
 #include <QDateTime>
+#include <QDebug>
 #include <QHostAddress>
+#include <QNetworkInterface>
 #include <QSqlQuery>
 
 #include "data/cash_movement_repository.h"
 #include "data/cash_session_repository.h"
 #include "data/sale_repository.h"
+#include "data/setting_repository.h"
 
 namespace app::ui {
 
@@ -20,8 +24,47 @@ ServerController::ServerController(app::data::Database& db, const QByteArray& hm
     connect(&m_statsTimer, &QTimer::timeout, this, &ServerController::refreshStats);
 }
 
+quint16 ServerController::configuredPort(app::data::Database& db)
+{
+    data::SettingRepository settings(db);
+    const QString stored = settings.value(QStringLiteral("sync_port"))
+                               .value_or(QString::number(kDefaultPort))
+                               .trimmed();
+    bool ok = false;
+    const uint value = stored.toUInt(&ok);
+    if (!ok || value == 0 || value > 65535) {
+        return kDefaultPort;
+    }
+    return static_cast<quint16>(value);
+}
+
+QString ServerController::localIpAddress()
+{
+    for (const QNetworkInterface& iface : QNetworkInterface::allInterfaces()) {
+        const auto flags = iface.flags();
+        if (!(flags & QNetworkInterface::IsUp) || !(flags & QNetworkInterface::IsRunning)
+            || (flags & QNetworkInterface::IsLoopBack)) {
+            continue;
+        }
+        for (const QNetworkAddressEntry& entry : iface.addressEntries()) {
+            const QHostAddress address = entry.ip();
+            if (address.protocol() == QAbstractSocket::IPv4Protocol
+                && !address.isLoopback()) {
+                return address.toString();
+            }
+        }
+    }
+    return QStringLiteral("127.0.0.1");
+}
+
 bool ServerController::start()
 {
+    const quint16 desired = configuredPort(m_db);
+    if (startAt(desired)) {
+        return true;
+    }
+    qWarning("mahali: sync port %u is unavailable; falling back to an OS-assigned port",
+             desired);
     return startAt(0);
 }
 

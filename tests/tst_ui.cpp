@@ -6,9 +6,12 @@
 #include <QDir>
 #include <QSignalSpy>
 #include <QSpinBox>
+#include <QAbstractSocket>
+#include <QHostAddress>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
+#include <QTcpServer>
 #include <QVariant>
 #include <QTemporaryDir>
 #include <QTime>
@@ -134,6 +137,9 @@ private slots:
     void language_dialog_returns_the_chosen_code();
     void language_dialog_returns_empty_on_dismiss();
     void serverStartStop();
+    void server_uses_configured_fixed_port();
+    void server_defaults_to_port_8080();
+    void server_reports_local_ip();
     void serverAppliesOverLoopback();
     void serverEmitsStatsOnTimer();
     void serverRetentionPrunesOldOps();
@@ -170,6 +176,7 @@ private slots:
     void receipt_58mm_drops_the_unit_column();
     void receipt_shows_the_adjustment_and_the_payable_matches_the_row();
     void settings_page_saves_and_restores_receipt_printing();
+    void settings_page_shows_sync_address_and_port();
     void settings_page_saves_auto_print();
     void settings_page_backs_up_now();
     void receipt_printer_writes_a_pdf();
@@ -338,6 +345,53 @@ void UiTest::serverStartStop()
     QVERIFY(controller.port() != 0);
     controller.stop();
     QVERIFY(!controller.isListening());
+}
+
+void UiTest::server_uses_configured_fixed_port()
+{
+    const QString path = m_dir.filePath(QStringLiteral("ctrl-port.sqlite"));
+    QFile::remove(path);
+    data::Database db(path, data::DatabaseMode::Server);
+
+    // Probe a free port first so the assertion is about honouring the setting,
+    // not about whether 8080 happens to be free on this machine.
+    QTcpServer probe;
+    QVERIFY(probe.listen(QHostAddress::LocalHost, 0));
+    const quint16 freePort = probe.serverPort();
+    probe.close();
+
+    data::SettingRepository(db).set(QStringLiteral("sync_port"), QString::number(freePort));
+
+    ui::ServerController controller(db, m_key);
+    QVERIFY(controller.start());
+    QCOMPARE(controller.port(), freePort);
+    controller.stop();
+}
+
+void UiTest::server_defaults_to_port_8080()
+{
+    const QString path = m_dir.filePath(QStringLiteral("ctrl-default-port.sqlite"));
+    QFile::remove(path);
+    data::Database db(path, data::DatabaseMode::Server);
+
+    QCOMPARE(ui::ServerController::kDefaultPort, quint16(8080));
+    QCOMPARE(ui::ServerController::configuredPort(db), quint16(8080));
+
+    data::SettingRepository(db).set(QStringLiteral("sync_port"), QStringLiteral("not-a-port"));
+    QCOMPARE(ui::ServerController::configuredPort(db), quint16(8080));
+
+    data::SettingRepository(db).set(QStringLiteral("sync_port"), QStringLiteral("8081"));
+    QCOMPARE(ui::ServerController::configuredPort(db), quint16(8081));
+}
+
+void UiTest::server_reports_local_ip()
+{
+    const QString ip = ui::ServerController::localIpAddress();
+    QVERIFY2(!ip.isEmpty(), "the pairing screen needs an address to show");
+
+    const QHostAddress address(ip);
+    QVERIFY2(!address.isNull(), qPrintable(QStringLiteral("invalid IP: %1").arg(ip)));
+    QCOMPARE(address.protocol(), QAbstractSocket::IPv4Protocol);
 }
 
 void UiTest::serverAppliesOverLoopback()
@@ -4575,6 +4629,24 @@ void UiTest::receipt_uses_the_paper_from_settings()
     data::Database emptyDb(emptyPath);
     QCOMPARE(static_cast<int>(ui::currentReceiptPaper(emptyDb)),
              static_cast<int>(ui::ReceiptPaper::Thermal80));
+}
+
+void UiTest::settings_page_shows_sync_address_and_port()
+{
+    const QString path = m_dir.filePath(QStringLiteral("settings-sync-address.sqlite"));
+    QFile::remove(path);
+    data::Database db(path);
+    data::SettingRepository(db).set(QStringLiteral("sync_port"), QStringLiteral("18080"));
+
+    ui::SettingsPage page(db);
+    auto* ip = page.findChild<QLabel*>(QStringLiteral("syncServerIpLabel"));
+    auto* port = page.findChild<QLabel*>(QStringLiteral("syncServerPortLabel"));
+    QVERIFY2(ip != nullptr, "the settings page must show the PC address");
+    QVERIFY2(port != nullptr, "the settings page must show the sync port");
+    QCOMPARE(ip->text(),
+             QStringLiteral("عنوان IP للكمبيوتر: %1")
+                 .arg(ui::ServerController::localIpAddress()));
+    QCOMPARE(port->text(), QStringLiteral("المنفذ (Port): 18080"));
 }
 
 // Auto-print lives in settings: the checkbox stores "1" or "0", defaults to
