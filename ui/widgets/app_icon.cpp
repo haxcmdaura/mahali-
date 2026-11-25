@@ -236,6 +236,30 @@ void paintInBox(Icon kind, QPainter& painter, const QColor& color)
         painter.setCompositionMode(QPainter::CompositionMode_SourceOver);
         break;
     }
+    case Icon::Eye: {
+        QPainterPath eye;
+        eye.moveTo(2.5f, 12.f);
+        eye.quadTo(12.f, 3.f, 21.5f, 12.f);
+        eye.quadTo(12.f, 21.f, 2.5f, 12.f);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(eye);
+        fillCircle(12.f, 12.f, 2.8f);
+        break;
+    }
+    case Icon::EyeOff: {
+        QPainterPath eye;
+        eye.moveTo(2.5f, 12.f);
+        eye.quadTo(12.f, 3.f, 21.5f, 12.f);
+        eye.quadTo(12.f, 21.f, 2.5f, 12.f);
+        painter.setPen(pen);
+        painter.setBrush(Qt::NoBrush);
+        painter.drawPath(eye);
+        fillCircle(12.f, 12.f, 2.8f);
+        painter.setPen(pen);
+        painter.drawLine(QPointF(4.f, 4.f), QPointF(20.f, 20.f));
+        break;
+    }
     case Icon::Shop: {
         painter.setPen(pen);
         painter.setBrush(Qt::NoBrush);

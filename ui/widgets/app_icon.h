@@ -28,6 +28,8 @@ enum class Icon : uint8_t {
     Info,        // معلومة
     Sun,         // فاتح
     Moon,        // داكن
+    Eye,         // إظهار
+    EyeOff,      // إخفاء
     Shop,        // الشعار
 };
 

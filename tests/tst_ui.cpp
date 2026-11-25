@@ -37,7 +37,9 @@
 #include <QProcess>
 #include <QRegularExpression>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QColor>
+#include <QGuiApplication>
 #include <QTimer>
 #include <QPushButton>
 #include <QLabel>
@@ -180,6 +182,7 @@ private slots:
     void settings_page_shows_sync_address_and_port();
     void settings_page_saves_auto_print();
     void settings_page_backs_up_now();
+    void settings_page_reveals_and_copies_sync_key();
     void receipt_printer_writes_a_pdf();
     void printer_availability_rejects_an_unlisted_printer();
     void product_dialog_reveals_the_weight_checkbox();
@@ -4748,6 +4751,33 @@ void UiTest::settings_page_backs_up_now()
                  .value(QStringLiteral("shop_name"))
                  .value_or(QString()),
              QStringLiteral("Boutique Test"));
+}
+
+// The sync key is masked on screen so a passer-by cannot read it, but the owner
+// has to type it into the phone by hand. The eye button must lift the mask and
+// the copy button must put the exact key on the system clipboard.
+void UiTest::settings_page_reveals_and_copies_sync_key()
+{
+    const QString path = m_dir.filePath(QStringLiteral("settings-sync-reveal.sqlite"));
+    QFile::remove(path);
+    data::Database db(path);
+
+    ui::SettingsPage page(db);
+    auto* key = page.findChild<QLineEdit*>(QStringLiteral("syncKeyInput"));
+    auto* reveal = page.findChild<QPushButton*>(QStringLiteral("syncKeyRevealButton"));
+    auto* copy = page.findChild<QPushButton*>(QStringLiteral("syncKeyCopyButton"));
+    QVERIFY2(key != nullptr, "the sync key field must be reachable by name");
+    QVERIFY2(reveal != nullptr, "the sync key needs a reveal toggle");
+    QVERIFY2(copy != nullptr, "the sync key needs a copy button");
+    QCOMPARE(key->echoMode(), QLineEdit::Password);
+
+    reveal->click();
+    QCOMPARE(key->echoMode(), QLineEdit::Normal);
+    reveal->click();
+    QCOMPARE(key->echoMode(), QLineEdit::Password);
+
+    copy->click();
+    QCOMPARE(QGuiApplication::clipboard()->text(), key->text());
 }
 
 void UiTest::receipt_printer_writes_a_pdf()

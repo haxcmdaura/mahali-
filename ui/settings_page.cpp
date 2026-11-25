@@ -2,12 +2,14 @@
 
 #include <QApplication>
 #include <QCheckBox>
+#include <QClipboard>
 #include <QComboBox>
 #include <QDateTime>
 #include <QDir>
 #include <QFileDialog>
 #include <QFileInfo>
 #include <QFormLayout>
+#include <QGuiApplication>
 #include <QHBoxLayout>
 #include <QLabel>
 #include <QLineEdit>
@@ -76,7 +78,37 @@ SettingsPage::SettingsPage(app::data::Database& db, QWidget* parent)
     m_zakatDate = new QLineEdit;
     m_zakatDate->setPlaceholderText(QStringLiteral("YYYY-MM-DD"));
     m_syncKey = new QLineEdit;
+    m_syncKey->setObjectName(QStringLiteral("syncKeyInput"));
     m_syncKey->setEchoMode(QLineEdit::Password);
+
+    const QColor syncIconColor = palette().color(QPalette::WindowText);
+    m_syncReveal = new QPushButton;
+    m_syncReveal->setObjectName(QStringLiteral("syncKeyRevealButton"));
+    m_syncReveal->setCheckable(true);
+    m_syncReveal->setFlat(true);
+    m_syncReveal->setCursor(Qt::PointingHandCursor);
+    m_syncReveal->setIcon(appIcon(Icon::Eye, syncIconColor, 18));
+    m_syncReveal->setToolTip(tr("إظهار مفتاح المزامنة"));
+    connect(m_syncReveal, &QPushButton::toggled, this, [this, syncIconColor](bool revealed) {
+        m_syncKey->setEchoMode(revealed ? QLineEdit::Normal : QLineEdit::Password);
+        m_syncReveal->setIcon(appIcon(revealed ? Icon::EyeOff : Icon::Eye, syncIconColor, 18));
+        m_syncReveal->setToolTip(revealed ? tr("إخفاء مفتاح المزامنة")
+                                          : tr("إظهار مفتاح المزامنة"));
+    });
+
+    m_syncCopy = new QPushButton(tr("نسخ"));
+    m_syncCopy->setObjectName(QStringLiteral("syncKeyCopyButton"));
+    m_syncCopy->setCursor(Qt::PointingHandCursor);
+    connect(m_syncCopy, &QPushButton::clicked, this, [this]() {
+        QGuiApplication::clipboard()->setText(m_syncKey->text());
+        m_syncCopyNotice->setText(tr("تم النسخ"));
+        m_syncCopyNotice->setVisible(true);
+        QTimer::singleShot(2000, m_syncCopyNotice, [this]() { m_syncCopyNotice->setVisible(false); });
+    });
+    m_syncCopyNotice = new QLabel;
+    m_syncCopyNotice->setObjectName(QStringLiteral("syncKeyCopyNotice"));
+    m_syncCopyNotice->setVisible(false);
+
     m_syncAddress = new QLabel;
     m_syncAddress->setObjectName(QStringLiteral("syncServerIpLabel"));
     m_syncAddress->setTextInteractionFlags(Qt::TextSelectableByMouse);
@@ -161,7 +193,15 @@ SettingsPage::SettingsPage(app::data::Database& db, QWidget* parent)
     form->addRow(caption(tr("تاريخ الزكاة السنوي:")), zakatDateBox);
     form->addRow(caption(tr("السمة:")), m_theme);
     form->addRow(caption(tr("اللغة:")), m_language);
-    form->addRow(caption(tr("مفتاح المزامنة (يتطلب إعادة تشغيل):")), m_syncKey);
+    auto* syncKeyBox = new QWidget;
+    auto* syncKeyLayout = new QHBoxLayout(syncKeyBox);
+    syncKeyLayout->setContentsMargins(0, 0, 0, 0);
+    syncKeyLayout->setSpacing(6);
+    syncKeyLayout->addWidget(m_syncKey, 1);
+    syncKeyLayout->addWidget(m_syncReveal);
+    syncKeyLayout->addWidget(m_syncCopy);
+    syncKeyLayout->addWidget(m_syncCopyNotice);
+    form->addRow(caption(tr("مفتاح المزامنة (يتطلب إعادة تشغيل):")), syncKeyBox);
     form->addRow(m_syncAddress);
     form->addRow(m_syncPort);
 
