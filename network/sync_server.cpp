@@ -12,8 +12,9 @@
 
 namespace app::network {
 
-SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey)
-    : m_db(db)
+SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObject* parent)
+    : QObject(parent)
+    , m_db(db)
     , m_hmacKey(hmacKey)
 {
     // /api/sync — receive a batch of operations, verify authenticity, apply each
@@ -24,6 +25,9 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey)
                        const QByteArray signature = QByteArray::fromHex(request.value("X-Mahali-Signature"));
                        SyncProcessor processor(m_db);
                        const SyncBatchResult result = processor.process(body, signature, m_hmacKey);
+                       if (!result.applied.isEmpty()) {
+                           emit syncApplied();
+                       }
 
                        QJsonObject payload;
                        payload.insert(QStringLiteral("ok"), result.hmacValid && result.batchValid);

@@ -53,6 +53,7 @@ private slots:
     void occurredAtIsPreserved();
     void invalidOccurredAtIsRefused();
     void httpPostAppliesBatch();
+    void syncAppliedSignalEmitted();
     void productsGetRequiresKey();
     void productsGetWithKeyReturnsCatalog();
     void cleanup();
@@ -649,6 +650,40 @@ void SyncServerTest::httpPostAppliesBatch()
     QVERIFY(replyDoc.object().value(QStringLiteral("ok")).toBool());
     QCOMPARE(replyDoc.object().value(QStringLiteral("applied")).toArray().size(), 1);
 
+    reply->deleteLater();
+}
+
+void SyncServerTest::syncAppliedSignalEmitted()
+{
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncServer server(db, m_key);
+    QSignalSpy appliedSpy(&server, &network::SyncServer::syncApplied);
+
+    const quint16 port = server.server().listen(QHostAddress::LocalHost, 0);
+    QVERIFY(port != 0);
+
+    QJsonArray ops;
+    ops.append(saleOp(4242, m_deviceId, m_productId, 1, 12000));
+
+    const QByteArray body = QJsonDocument(ops).toJson(QJsonDocument::Compact);
+    const QByteArray signature = network::SyncProtocol::hmacSha256(body, m_key);
+
+    QNetworkAccessManager manager;
+    QUrl url;
+    url.setScheme(QStringLiteral("http"));
+    url.setHost(QStringLiteral("127.0.0.1"));
+    url.setPort(port);
+    url.setPath(QStringLiteral("/api/sync"));
+
+    QNetworkRequest request(url);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("X-Mahali-Signature", signature.toHex());
+
+    QNetworkReply* reply = manager.post(request, body);
+    QSignalSpy finished(reply, &QNetworkReply::finished);
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+    QCOMPARE(appliedSpy.count(), 1);
     reply->deleteLater();
 }
 

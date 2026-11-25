@@ -22,6 +22,8 @@ ServerController::ServerController(app::data::Database& db, const QByteArray& hm
 {
     m_statsTimer.setInterval(2000);
     connect(&m_statsTimer, &QTimer::timeout, this, &ServerController::refreshStats);
+    connect(&m_server, &network::SyncServer::syncApplied,
+            this, &ServerController::syncApplied);
 }
 
 quint16 ServerController::configuredPort(app::data::Database& db)

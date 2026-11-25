@@ -143,6 +143,7 @@ private slots:
     void serverAppliesOverLoopback();
     void serverEmitsStatsOnTimer();
     void serverRetentionPrunesOldOps();
+    void sync_applied_refreshes_sales_page();
     void pagesReflectSeededData();
     void flexibleAmountParsing();
     void posSaleWithPriceOverride();
@@ -484,6 +485,52 @@ void UiTest::serverRetentionPrunesOldOps()
     QCOMPARE(journal.count(), 1);
     QVERIFY(!journal.findByDeviceOp(QStringLiteral("dev-old"), 1).has_value());
     QVERIFY(journal.findByDeviceOp(QStringLiteral("dev-old"), 2).has_value());
+}
+
+void UiTest::sync_applied_refreshes_sales_page()
+{
+    const QString path = m_dir.filePath(QStringLiteral("sync-refresh-sales.sqlite"));
+    int productId = 0;
+    int sessionId = 0;
+    seedSyncDatabase(path, &productId, &sessionId);
+
+    data::Database db(path, data::DatabaseMode::Server);
+    ui::ServerController controller(db, m_key);
+    QVERIFY(controller.startAt(0));
+
+    ui::MainWindow window(db, controller);
+    window.show();
+    ui::SalesPage* sales = window.salesPage();
+    QVERIFY(sales != nullptr);
+    QCOMPARE(sales->rowCount(), 0);
+
+    core::SyncOperation op;
+    op.opId = 1;
+    op.type = core::SyncOpType::Sale;
+    op.occurredAt = QDateTime::currentDateTimeUtc();
+    op.deviceId = QStringLiteral("ui-refresh-device");
+    core::SyncItem item;
+    item.productId = productId;
+    item.quantity = 1;
+    item.unitPriceCents = 0; // resolved from product.salePriceCents
+    op.items = { item };
+
+    QUrl endpoint;
+    endpoint.setScheme(QStringLiteral("http"));
+    endpoint.setHost(QStringLiteral("127.0.0.1"));
+    endpoint.setPort(controller.port());
+    endpoint.setPath(QStringLiteral("/api/sync"));
+
+    const network::SyncSendResult result = network::SyncClient::sendBatch(endpoint, m_key, { op });
+    QVERIFY(result.delivered);
+    QCOMPARE(result.errorClass, network::SyncErrorClass::None);
+    QCOMPARE(result.acks.size(), 1);
+    QVERIFY(result.acks[0].ok);
+
+    // The open Sales page must pick the sale up without the operator leaving
+    // and re-entering the page.
+    QTRY_COMPARE_WITH_TIMEOUT(sales->rowCount(), 1, 2000);
+    controller.stop();
 }
 
 void UiTest::pagesReflectSeededData()

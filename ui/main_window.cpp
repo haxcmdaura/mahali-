@@ -247,6 +247,16 @@ MainWindow::MainWindow(app::data::Database& db, ServerController& controller, QW
     Q_ASSERT(m_pages->count() == page::Invoices + 1);
     Q_ASSERT(m_pageFactories.size() == page::Invoices + 1);
 
+    // A sale or payment from a phone lands in the same database, but the
+    // operator usually keeps a page open while the phone syncs. Re-read only
+    // the pages that have actually been built; an unopened one reads fresh when
+    // it is first opened anyway.
+    connect(&m_controller, &ServerController::syncApplied, this, [this]() {
+        refreshPage(page::SalesOfDay);
+        refreshPage(page::Products);
+        refreshPage(page::Invoices);
+    });
+
     auto* central = new QWidget;
     // The root is vertical: the top bar spans the full width, the update bar
     // sits under it as a banner when there is something to say, and the

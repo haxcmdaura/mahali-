@@ -57,6 +57,9 @@ public:
 
 signals:
     void statsChanged();
+    // A batch from a phone/second device was applied; pages showing sales,
+    // stock or invoices should re-read.
+    void syncApplied();
     // Human-readable one-liner for the operator (server started on port N, ...).
     void message(const QString& text);
 
