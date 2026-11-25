@@ -35,6 +35,7 @@ target_link_libraries(mahali-android
     PRIVATE
         mahali-core
         mahali-data
+        mahali-network
         Qt6::Quick
         Qt6::QuickControls2
         Qt6::Sql)

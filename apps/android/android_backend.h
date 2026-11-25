@@ -21,6 +21,12 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void syncProducts(const QString& serverUrl, const QString& key);
 
+    // Sends one mock sale to the desktop's /api/sync endpoint. totalAmount is
+    // in the shop's currency units (e.g. 12.50), converted once here to cents.
+    // Returns true only when the server acknowledged the operation.
+    Q_INVOKABLE bool sendSale(const QVariantList& items, double totalAmount,
+                              const QString& serverUrl, const QString& syncKey);
+
 signals:
     void productsChanged();
     void syncStatusChanged(const QString& status);
