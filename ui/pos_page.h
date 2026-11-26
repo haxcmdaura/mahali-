@@ -14,6 +14,8 @@
 #include "data/occasion_service.h"
 #include "data/setting_repository.h"
 
+class QCheckBox;
+class QDateTimeEdit;
 class QEvent;
 class QFrame;
 class QLabel;
@@ -200,6 +202,11 @@ private:
     // A field of its own rather than another column of the grid, because it does
     // not belong to any line and has no product behind it.
     QLineEdit* m_adjustment = nullptr;
+    // Late entry: a sale that happened earlier but is being rung now. The
+    // checkbox reveals the date/time field, and the sale is stamped manual_late
+    // with that business time while recorded_at stays the local clock.
+    QCheckBox* m_lateEntry = nullptr;
+    QDateTimeEdit* m_lateDateTime = nullptr;
     // The adjustment as the cashier last left it, read back through
     // adjustmentFromField(). Cached so that repainting the grid does not have to
     // re-parse the field, and so a half-typed "-" does not throw the row away

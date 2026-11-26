@@ -71,10 +71,14 @@ QDateTime businessTimeOrNow(const QString& actualOccurredAt)
     return parsed.isValid() ? parsed : QDateTime::currentDateTime();
 }
 
-// The row's provenance: an operation carrying an apply token came over sync,
-// everything else was written at this till.
-QString sourceFor(const core::SyncApplyToken* applyToken)
+// The row's provenance: an explicit source wins (a late entry is deliberately
+// manual_late), otherwise an operation carrying an apply token came over sync
+// and everything else was written at this till.
+QString sourceFor(const core::SyncApplyToken* applyToken, const QString& explicitSource)
 {
+    if (!explicitSource.isEmpty()) {
+        return explicitSource;
+    }
     return applyToken ? QStringLiteral("sync") : QStringLiteral("pos");
 }
 
@@ -135,7 +139,8 @@ SaleRecordResult SaleService::recordCustomerDebt(int customerId, const QVector<c
                                                  const core::SyncApplyToken* applyToken,
                                                  long long adjustmentCents,
                                                  const QVector<PriceOverride>& overrides,
-                                                 const QString& actualOccurredAt)
+                                                 const QString& actualOccurredAt,
+                                                 const QString& source)
 {
     SaleRecordResult result;
     if (items.isEmpty()) {
@@ -197,7 +202,7 @@ SaleRecordResult SaleService::recordCustomerDebt(int customerId, const QVector<c
     // A synced operation carries the moment the other device recorded it, so a
     // late batch lands on the day it happened instead of the day it arrived.
     transaction.createdAt = businessTimeOrNow(actualOccurredAt);
-    transaction.source = sourceFor(applyToken);
+    transaction.source = sourceFor(applyToken, source);
     transaction.recordedAt = QDateTime::currentDateTime().toString(Qt::ISODate);
     const QString receiptNumber = mintReceiptNumber(m_db);
     if (receiptNumber.isEmpty()) {
@@ -291,7 +296,8 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
                                          const core::SyncApplyToken* applyToken,
                                          long long adjustmentCents,
                                          const QVector<PriceOverride>& overrides,
-                                         const QString& actualOccurredAt)
+                                         const QString& actualOccurredAt,
+                                         const QString& source)
 {
     SaleRecordResult result;
     if (items.isEmpty()) {
@@ -356,7 +362,7 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
 
     core::Sale sale;
     sale.createdAt = businessTimeOrNow(actualOccurredAt);
-    sale.source = sourceFor(applyToken);
+    sale.source = sourceFor(applyToken, source);
     sale.recordedAt = QDateTime::currentDateTime().toString(Qt::ISODate);
     sale.totalCents = total;
     sale.adjustmentCents = adjustmentCents;

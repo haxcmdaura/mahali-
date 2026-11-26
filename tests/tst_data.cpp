@@ -118,6 +118,8 @@ private slots:
     void customerTransactionAndItems();
     void sale_with_adjustment();
     void sync_sale_preserves_business_time_and_marks_source();
+    void manual_late_entry_keeps_past_business_time();
+    void pos_sale_created_and_recorded_times_are_close();
     void customer_debt_with_adjustment();
     void customer_debt_refuses_insufficient_stock_without_writing_anything();
     void sale_without_adjustment_unchanged();
@@ -1578,6 +1580,54 @@ void DataLayerTest::sync_sale_preserves_business_time_and_marks_source()
     QVERIFY(t2.has_value());
     QVERIFY(t2->toSecsSinceEpoch() >= t2Before.toSecsSinceEpoch());
     QVERIFY(t2->toSecsSinceEpoch() <= QDateTime::currentDateTime().toSecsSinceEpoch());
+}
+
+// Adversarial test 2: a late entry is deliberately back-dated. It must keep the
+// operator's chosen business time, call itself manual_late rather than pos, and
+// still record that this database wrote it afterwards.
+void DataLayerTest::manual_late_entry_keeps_past_business_time()
+{
+    AdjustmentFixture f(m_dir.filePath(QStringLiteral("manual-late.sqlite")));
+    QVERIFY(f.sessionId > 0);
+
+    const QString t1 = QStringLiteral("2023-10-01T10:00:00");
+    const QDateTime t1Time = QDateTime::fromString(t1, Qt::ISODate);
+    QVERIFY(t1Time.isValid());
+
+    const data::SaleRecordResult recorded =
+        data::SaleService(f.db).recordSale(
+            {f.one()}, f.sessionId, QStringLiteral("cashier"), /*allowOversold=*/false,
+            /*applyToken=*/nullptr, /*adjustmentCents=*/0, /*overrides=*/{}, t1,
+            QStringLiteral("manual_late"));
+    QVERIFY2(recorded.ok, qPrintable(recorded.error));
+
+    const auto stored = data::SaleRepository(f.db).findById(recorded.saleId);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->source, QStringLiteral("manual_late"));
+    QCOMPARE(stored->createdAt, t1Time);
+    const auto t2 = data::fromIso(stored->recordedAt);
+    QVERIFY(t2.has_value());
+    QVERIFY(t2->toSecsSinceEpoch() > t1Time.toSecsSinceEpoch());
+}
+
+// Adversarial test 3: a normal till sale has no back-dating, so its business
+// time and its recorded time must be the same moment within a few seconds.
+void DataLayerTest::pos_sale_created_and_recorded_times_are_close()
+{
+    AdjustmentFixture f(m_dir.filePath(QStringLiteral("pos-live-time.sqlite")));
+    QVERIFY(f.sessionId > 0);
+
+    const data::SaleRecordResult recorded =
+        data::SaleService(f.db).recordSale(
+            {f.one()}, f.sessionId, QStringLiteral("cashier"), /*allowOversold=*/false);
+    QVERIFY2(recorded.ok, qPrintable(recorded.error));
+
+    const auto stored = data::SaleRepository(f.db).findById(recorded.saleId);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->source, QStringLiteral("pos"));
+    const auto recordedAt = data::fromIso(stored->recordedAt);
+    QVERIFY(recordedAt.has_value());
+    QVERIFY(qAbs(stored->createdAt.secsTo(*recordedAt)) < 5);
 }
 
 // The same adjustment on a credit sale. The customer's ledger is the other place a

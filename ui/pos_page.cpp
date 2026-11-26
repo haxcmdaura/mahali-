@@ -1,8 +1,10 @@
 #include "pos_page.h"
 
 #include <QBrush>
+#include <QCheckBox>
 #include <QComboBox>
 #include <QCoreApplication>
+#include <QDateTimeEdit>
 #include <QFrame>
 #include <QHBoxLayout>
 #include <QHeaderView>
@@ -274,6 +276,32 @@ PosPage::PosPage(app::data::Database& db, QWidget* parent)
     adjustmentRow->addWidget(m_adjustment, 1);
 
     totals->addLayout(adjustmentRow);
+
+    // A sale entered after the fact: the checkbox reveals the business time, and
+    // the saved row carries that time plus source = manual_late. Its recorded_at
+    // is still the clock reading when the sale is saved, so the audit can tell
+    // what was back-dated from when it was typed in.
+    auto* lateEntryRow = new QHBoxLayout;
+    lateEntryRow->setContentsMargins(0, 0, 0, 0);
+    lateEntryRow->setSpacing(themeTokens::space4);
+    m_lateEntry = new QCheckBox(tr("إدخال متأخر"));
+    m_lateEntry->setObjectName(QStringLiteral("posLateEntryCheck"));
+    m_lateEntry->setToolTip(tr("تسجيل بيع حدث في وقت سابق بتاريخه الفعلي"));
+    m_lateDateTime = new QDateTimeEdit(QDateTime::currentDateTime());
+    m_lateDateTime->setObjectName(QStringLiteral("posLateDateTime"));
+    m_lateDateTime->setCalendarPopup(true);
+    m_lateDateTime->setDisplayFormat(QStringLiteral("yyyy-MM-dd HH:mm"));
+    m_lateDateTime->setMinimumHeight(36);
+    m_lateDateTime->setVisible(false);
+    lateEntryRow->addWidget(m_lateEntry);
+    lateEntryRow->addWidget(m_lateDateTime, 1);
+    connect(m_lateEntry, &QCheckBox::toggled, this, [this](bool enabled) {
+        if (enabled) {
+            m_lateDateTime->setDateTime(QDateTime::currentDateTime());
+        }
+        m_lateDateTime->setVisible(enabled);
+    });
+    totals->addLayout(lateEntryRow);
 
     auto* paymentSummary = new QVBoxLayout;
     paymentSummary->setContentsMargins(0, 0, 0, 0);
@@ -1327,6 +1355,16 @@ void PosPage::completeSale()
     }
     const long long adjustmentCents = *adjustment;
 
+    // A late entry carries the operator's chosen business time and says so on the
+    // row. Everything else is a live till sale and leaves both empty so the
+    // service stamps the current time and source 'pos'.
+    QString actualOccurredAt;
+    QString source;
+    if (m_lateEntry->isChecked()) {
+        actualOccurredAt = m_lateDateTime->dateTime().toString(Qt::ISODate);
+        source = QStringLiteral("manual_late");
+    }
+
     // A credit sale never reached the drawer, so it is recorded without one. Asking
     // for a session here would refuse a sale that is perfectly recordable on the
     // grounds that the till happens to be shut.
@@ -1379,7 +1417,8 @@ void PosPage::completeSale()
     if (m_creditCustomerId > 0) {
         const data::SaleRecordResult result = service.recordCustomerDebt(
             m_creditCustomerId, items, app::core::Session::instance().actorName(),
-            /*allowOversold=*/false, /*applyToken=*/nullptr, adjustmentCents, priceOverrides);
+            /*allowOversold=*/false, /*applyToken=*/nullptr, adjustmentCents, priceOverrides,
+            actualOccurredAt, source);
         if (!result.ok) {
             setNotice(tr("تعذر تسجيل الدين: %1").arg(result.error), false);
             return;
@@ -1389,8 +1428,10 @@ void PosPage::completeSale()
         setNotice(tr("تم تسجيل الدين : %1").arg(formatMoney(result.totalCents)), true);
         clearCreditMode();
         // The adjustment belongs to the invoice that was just recorded, not to the
-        // next one: leaving it behind would silently reapply it.
+        // next one: leaving it behind would silently reapply it. Same for late
+        // entry: the next sale is live unless the operator asks again.
         m_adjustment->clear();
+        m_lateEntry->setChecked(false);
         m_lines.clear();
         rebuildTable();
         refreshQuickItems();
@@ -1399,7 +1440,7 @@ void PosPage::completeSale()
 
     const data::SaleRecordResult result = service.recordSale(
         items, session->id, app::core::Session::instance().actorName(), /*allowOversold=*/false,
-        /*applyToken=*/nullptr, adjustmentCents, priceOverrides);
+        /*applyToken=*/nullptr, adjustmentCents, priceOverrides, actualOccurredAt, source);
     if (!result.ok) {
         setNotice(tr("تعذر حفظ البيع: %1").arg(result.error), false);
         return;
@@ -1409,6 +1450,7 @@ void PosPage::completeSale()
     // Kept in Arabic on purpose: tst_ui asserts this exact string.
     setNotice(tr("تم البيع: %1").arg(formatMoney(result.totalCents)), true);
     m_adjustment->clear();
+    m_lateEntry->setChecked(false);
     m_lines.clear();
     rebuildTable();
     refreshQuickItems();
