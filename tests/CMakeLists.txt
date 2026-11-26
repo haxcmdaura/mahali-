@@ -15,6 +15,7 @@ add_executable(tst_data tst_data.cpp)
 target_link_libraries(tst_data
     PRIVATE
         mahali-data
+        mahali-network
         Qt${QT_VERSION_MAJOR}::Test
         Qt${QT_VERSION_MAJOR}::Widgets)
 target_compile_definitions(tst_data PRIVATE

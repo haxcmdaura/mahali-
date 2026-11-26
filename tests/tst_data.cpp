@@ -12,6 +12,8 @@
 #include <QFileInfo>
 #include <QList>
 #include <QMap>
+#include <QJsonArray>
+#include <QJsonObject>
 #include <QSqlDatabase>
 #include <QSqlQuery>
 #include <QVariant>
@@ -66,6 +68,7 @@
 #include "device_ledger_service.h"
 #include "device_identity.h"
 #include "sync_key.h"
+#include "network/sync_processor.h"
 #include "date_utils.h"
 #include "sale_rules.h"
 
@@ -114,6 +117,7 @@ private slots:
     void sale_and_transaction_carry_source_and_recorded_at();
     void customerTransactionAndItems();
     void sale_with_adjustment();
+    void sync_sale_preserves_business_time_and_marks_source();
     void customer_debt_with_adjustment();
     void customer_debt_refuses_insufficient_stock_without_writing_anything();
     void sale_without_adjustment_unchanged();
@@ -1531,6 +1535,49 @@ void DataLayerTest::sale_with_adjustment()
     QVERIFY(stored.has_value());
     QCOMPARE(stored->totalCents, 150LL);
     QCOMPARE(stored->adjustmentCents, 50LL);
+}
+
+// Adversarial test 1: a sale that arrived over sync carries the other device's
+// business time (T1), is marked as coming from sync, and still records the time
+// this database accepted it (T2, now) instead of collapsing the two.
+void DataLayerTest::sync_sale_preserves_business_time_and_marks_source()
+{
+    AdjustmentFixture f(m_dir.filePath(QStringLiteral("sync-time-source.sqlite")));
+    QVERIFY(f.sessionId > 0);
+
+    const QString t1 = QStringLiteral("2023-10-01T10:00:00");
+    const QDateTime t1Time = QDateTime::fromString(t1, Qt::ISODate);
+    QVERIFY(t1Time.isValid());
+    const QDateTime t2Before = QDateTime::currentDateTime();
+
+    QJsonObject item;
+    item.insert(QStringLiteral("productId"), f.productId);
+    item.insert(QStringLiteral("quantity"), 1);
+    item.insert(QStringLiteral("unitPriceCents"), 100);
+
+    QJsonObject op;
+    op.insert(QStringLiteral("opId"), 1);
+    op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
+    op.insert(QStringLiteral("entityId"), 0);
+    op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occurredAt"), t1);
+    op.insert(QStringLiteral("deviceId"), QStringLiteral("phone-adversarial"));
+    op.insert(QStringLiteral("items"), QJsonArray{item});
+
+    network::SyncProcessor processor(f.db);
+    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    QCOMPARE(result.errors.size(), 0);
+    QCOMPARE(result.applied.size(), 1);
+
+    const auto stored = data::SaleRepository(f.db).findById(result.applied[0].entityId);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->createdAt, t1Time);
+    QCOMPARE(stored->source, QStringLiteral("sync"));
+
+    const auto t2 = data::fromIso(stored->recordedAt);
+    QVERIFY(t2.has_value());
+    QVERIFY(t2->toSecsSinceEpoch() >= t2Before.toSecsSinceEpoch());
+    QVERIFY(t2->toSecsSinceEpoch() <= QDateTime::currentDateTime().toSecsSinceEpoch());
 }
 
 // The same adjustment on a credit sale. The customer's ledger is the other place a

@@ -55,6 +55,29 @@ bool writeOverrideAudits(Database& db, const QString& saleLabel, const QVector<P
     return true;
 }
 
+// The wire carries the business time as ISO text. An empty value means the
+// caller has none (a local sale), so "now" is the only honest answer. A
+// non-empty but unparseable value cannot be repaired, so it follows the same
+// path rather than putting the row on an arbitrary date.
+QDateTime businessTimeOrNow(const QString& actualOccurredAt)
+{
+    if (actualOccurredAt.isEmpty()) {
+        return QDateTime::currentDateTime();
+    }
+    QDateTime parsed = QDateTime::fromString(actualOccurredAt, Qt::ISODateWithMs);
+    if (!parsed.isValid()) {
+        parsed = QDateTime::fromString(actualOccurredAt, Qt::ISODate);
+    }
+    return parsed.isValid() ? parsed : QDateTime::currentDateTime();
+}
+
+// The row's provenance: an operation carrying an apply token came over sync,
+// everything else was written at this till.
+QString sourceFor(const core::SyncApplyToken* applyToken)
+{
+    return applyToken ? QStringLiteral("sync") : QStringLiteral("pos");
+}
+
 } // namespace
 
 
@@ -112,7 +135,7 @@ SaleRecordResult SaleService::recordCustomerDebt(int customerId, const QVector<c
                                                  const core::SyncApplyToken* applyToken,
                                                  long long adjustmentCents,
                                                  const QVector<PriceOverride>& overrides,
-                                                 const QDateTime& occurredAt)
+                                                 const QString& actualOccurredAt)
 {
     SaleRecordResult result;
     if (items.isEmpty()) {
@@ -173,7 +196,9 @@ SaleRecordResult SaleService::recordCustomerDebt(int customerId, const QVector<c
     transaction.adjustmentCents = adjustmentCents;
     // A synced operation carries the moment the other device recorded it, so a
     // late batch lands on the day it happened instead of the day it arrived.
-    transaction.createdAt = occurredAt.isValid() ? occurredAt : QDateTime::currentDateTime();
+    transaction.createdAt = businessTimeOrNow(actualOccurredAt);
+    transaction.source = sourceFor(applyToken);
+    transaction.recordedAt = QDateTime::currentDateTime().toString(Qt::ISODate);
     const QString receiptNumber = mintReceiptNumber(m_db);
     if (receiptNumber.isEmpty()) {
         m_db.rollback();
@@ -266,7 +291,7 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
                                          const core::SyncApplyToken* applyToken,
                                          long long adjustmentCents,
                                          const QVector<PriceOverride>& overrides,
-                                         const QDateTime& occurredAt)
+                                         const QString& actualOccurredAt)
 {
     SaleRecordResult result;
     if (items.isEmpty()) {
@@ -330,7 +355,9 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
     const long long cogs = *cogsOpt;
 
     core::Sale sale;
-    sale.createdAt = occurredAt.isValid() ? occurredAt : QDateTime::currentDateTime();
+    sale.createdAt = businessTimeOrNow(actualOccurredAt);
+    sale.source = sourceFor(applyToken);
+    sale.recordedAt = QDateTime::currentDateTime().toString(Qt::ISODate);
     sale.totalCents = total;
     sale.adjustmentCents = adjustmentCents;
     sale.deviceId = deviceId;

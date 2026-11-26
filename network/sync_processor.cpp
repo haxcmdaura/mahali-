@@ -339,7 +339,7 @@ SyncAppliedOp SyncProcessor::applySale(const QJsonObject& json, int cashSessionI
     token.deviceId = deviceId;
     const app::data::SaleRecordResult result = m_sales.recordSale(
         items, cashSessionId, deviceId, /*allowOversold=*/false, &token, adjustmentCents, {},
-        occurredAt);
+        occurredAt.toString(Qt::ISODateWithMs));
     if (!result.ok) {
         *error = result.error;
         return applied;
@@ -429,7 +429,7 @@ SyncAppliedOp SyncProcessor::applyDebt(const QJsonObject& json, QString* error)
     token.deviceId = deviceId;
     const app::data::SaleRecordResult result = m_sales.recordCustomerDebt(
         customerId, items, deviceId, /*allowOversold=*/false, &token, adjustmentCents, {},
-        occurredAt);
+        occurredAt.toString(Qt::ISODateWithMs));
     if (!result.ok) {
         *error = result.error;
         return applied;

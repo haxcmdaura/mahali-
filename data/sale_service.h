@@ -71,19 +71,21 @@ public:
     //
     // overrides is what the cashier changed on individual lines, written to the
     // audit log inside the same transaction: the entry and the money it explains
-    // commit together or not at all. It is defaulted last so that the callers above
-    // are untouched.
+    // commit together or not at all. actualOccurredAt is the business time as ISO
+    // text: a synced operation passes the sender's clock, an empty value means
+    // "now". The service records createdAt from it, source from whether an
+    // applyToken was present, and recordedAt from this machine's clock.
     SaleRecordResult recordSale(const QVector<core::SaleItem>& items, int cashSessionId, const QString& deviceId,
                                 bool allowOversold, const core::SyncApplyToken* applyToken = nullptr,
                                 long long adjustmentCents = 0, const QVector<PriceOverride>& overrides = {},
-                                const QDateTime& occurredAt = {});
+                                const QString& actualOccurredAt = {});
 
     SaleRecordResult recordCustomerDebt(int customerId, const QVector<core::SaleItem>& items,
                                         const QString& deviceId, bool allowOversold,
                                         const core::SyncApplyToken* applyToken = nullptr,
                                         long long adjustmentCents = 0,
                                         const QVector<PriceOverride>& overrides = {},
-                                        const QDateTime& occurredAt = {});
+                                        const QString& actualOccurredAt = {});
 
     SaleReverseResult reverseSale(int saleId, int cashSessionId);
 
