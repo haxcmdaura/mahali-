@@ -59,12 +59,12 @@ SyncSendResult SyncClient::sendBatch(const QUrl& endpoint, const QByteArray& hma
     result.delivered = true;
     result.errorClass = SyncProtocol::errorClassForStatus(status);
     const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
-    if (doc.isObject() && doc.object().contains(QStringLiteral("error"))) {
-        result.message = doc.object().value(QStringLiteral("error")).toString();
-    } else {
-        result.message = QStringLiteral("HTTP %1").arg(status);
+    QString batchError;
+    if (doc.isObject()) {
+        batchError = doc.object().value(QStringLiteral("error")).toString();
     }
 
+    QString firstOperationError;
     if (doc.isObject()) {
         const QJsonArray applied = doc.object().value(QStringLiteral("applied")).toArray();
         const QJsonArray errors = doc.object().value(QStringLiteral("errors")).toArray();
@@ -88,8 +88,22 @@ SyncSendResult SyncClient::sendBatch(const QUrl& endpoint, const QByteArray& hma
                 ? static_cast<SyncErrorClass>(perOpClass.toInt())
                 : result.errorClass;
             ack.message = value.toObject().value(QStringLiteral("message")).toString();
+            if (firstOperationError.isEmpty() && !ack.message.isEmpty()) {
+                firstOperationError = ack.message;
+            }
             result.acks.append(ack);
         }
+    }
+
+    // A 200 with an errors array is still a refusal. The per-op message is the
+    // actionable one ("no open cash session", "unknown product id 7"); "HTTP 200"
+    // says only that the request was understood, which is the opposite of useful.
+    if (!batchError.isEmpty()) {
+        result.message = batchError;
+    } else if (!firstOperationError.isEmpty()) {
+        result.message = firstOperationError;
+    } else {
+        result.message = QStringLiteral("HTTP %1").arg(status);
     }
     return result;
 }

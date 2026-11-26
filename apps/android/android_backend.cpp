@@ -202,6 +202,7 @@ void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
 bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount,
                               const QString& serverUrl, const QString& syncKey)
 {
+    setLastError(QString());
     if (items.isEmpty()) {
         emit syncStatusChanged(QStringLiteral("Sale sync failed: no items"));
         return false;
@@ -284,9 +285,22 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount,
                     && result.errorClass == app::network::SyncErrorClass::None
                     && acknowledged;
     if (!ok) {
-        const QString reason = result.message.isEmpty()
-                                   ? QStringLiteral("no acknowledgement")
-                                   : result.message;
+        // The server can accept the HTTP request and still refuse the sale in
+        // its JSON body. Surface that operation-level reason, not the status.
+        QString reason;
+        for (const app::network::SyncAck& ack : result.acks) {
+            if (!ack.ok && !ack.message.isEmpty()) {
+                reason = ack.message;
+                break;
+            }
+        }
+        if (reason.isEmpty()) {
+            reason = result.message;
+        }
+        if (reason.isEmpty()) {
+            reason = QStringLiteral("no acknowledgement");
+        }
+        setLastError(reason);
         emit syncStatusChanged(QStringLiteral("Sale sync failed: %1").arg(reason));
         return false;
     }

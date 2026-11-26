@@ -143,7 +143,7 @@ SyncBatchResult SyncProcessor::process(const QByteArray& body, const QByteArray&
             if (!open.has_value()) {
                 result.errors.append({ op.value(QStringLiteral("opId")).toInt(),
                                        SyncErrorClass::Retry,
-                                       QStringLiteral("no open cash session") });
+                                       QStringLiteral("no open cash session on the PC; open one in the desktop app and retry") });
                 continue;
             }
             applied = applySale(op, open->id, &error);
@@ -157,7 +157,7 @@ SyncBatchResult SyncProcessor::process(const QByteArray& body, const QByteArray&
             if (!open.has_value()) {
                 result.errors.append({ op.value(QStringLiteral("opId")).toInt(),
                                        SyncErrorClass::Retry,
-                                       QStringLiteral("no open cash session") });
+                                       QStringLiteral("no open cash session on the PC; open one in the desktop app and retry") });
                 continue;
             }
             applied = applyPayment(op, open->id, &error);
@@ -230,7 +230,7 @@ SyncBatchResult SyncProcessor::processJson(const QJsonArray& ops)
         case static_cast<int>(app::core::SyncOpType::Sale): {
             if (!open.has_value()) {
                 result.errors.append({ opId, SyncErrorClass::Retry,
-                                       QStringLiteral("no open cash session") });
+                                       QStringLiteral("no open cash session on the PC; open one in the desktop app and retry") });
                 continue;
             }
             applied = applySale(op, open->id, &error);
@@ -243,7 +243,7 @@ SyncBatchResult SyncProcessor::processJson(const QJsonArray& ops)
         case static_cast<int>(app::core::SyncOpType::CustomerPayment): {
             if (!open.has_value()) {
                 result.errors.append({ opId, SyncErrorClass::Retry,
-                                       QStringLiteral("no open cash session") });
+                                       QStringLiteral("no open cash session on the PC; open one in the desktop app and retry") });
                 continue;
             }
             applied = applyPayment(op, open->id, &error);
@@ -271,7 +271,7 @@ SyncAppliedOp SyncProcessor::applySale(const QJsonObject& json, int cashSessionI
 
     const QJsonArray itemsJson = json.value(QStringLiteral("items")).toArray();
     if (itemsJson.isEmpty()) {
-        *error = QStringLiteral("sale has no items");
+        *error = QStringLiteral("sale rejected: no items on the sale");
         return applied;
     }
 
@@ -292,7 +292,7 @@ SyncAppliedOp SyncProcessor::applySale(const QJsonObject& json, int cashSessionI
     for (int index = 0; index < itemsJson.size(); ++index) {
         const QJsonValue value = itemsJson.at(index);
         if (!value.isObject()) {
-            *error = QStringLiteral("sale item is not an object");
+            *error = QStringLiteral("sale rejected: line %1 is not an object").arg(index + 1);
             return applied;
         }
         const QJsonObject itemJson = value.toObject();
@@ -341,7 +341,7 @@ SyncAppliedOp SyncProcessor::applySale(const QJsonObject& json, int cashSessionI
         items, cashSessionId, deviceId, /*allowOversold=*/false, &token, adjustmentCents, {},
         occurredAt.toString(Qt::ISODateWithMs));
     if (!result.ok) {
-        *error = result.error;
+        *error = QStringLiteral("sale rejected: %1").arg(result.error);
         return applied;
     }
     applied.entityId = result.saleId;
@@ -431,7 +431,7 @@ SyncAppliedOp SyncProcessor::applyDebt(const QJsonObject& json, QString* error)
         customerId, items, deviceId, /*allowOversold=*/false, &token, adjustmentCents, {},
         occurredAt.toString(Qt::ISODateWithMs));
     if (!result.ok) {
-        *error = result.error;
+        *error = QStringLiteral("customer debt rejected: %1").arg(result.error);
         return applied;
     }
     applied.entityId = result.saleId;

@@ -12,6 +12,7 @@
 #include "android_backend.h"
 #include "data/database.h"
 #include "data/product_repository.h"
+#include "network/sync_protocol.h"
 #include "network/sync_server.h"
 
 using namespace app;
@@ -25,6 +26,7 @@ private slots:
     void sync_products_carries_quick_item_fields();
     void sync_products_tolerates_null_and_missing_fields();
     void sync_failure_reports_the_sql_error();
+    void send_sale_surfaces_server_error_message();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -297,6 +299,57 @@ void AndroidBackendTest::sync_failure_reports_the_sql_error()
     QVERIFY2(backend.property("lastError").toString().contains(
                  QStringLiteral("UNIQUE constraint")),
              qPrintable(status));
+}
+
+// A 200 only means the PC answered. The sale itself can still be refused in the
+// JSON body, and the phone must show that reason instead of "HTTP 200".
+void AndroidBackendTest::send_sale_surfaces_server_error_message()
+{
+    QHttpServer fake;
+    fake.route(QStringLiteral("/api/sync"),
+               [](const QHttpServerRequest&, QHttpServerResponder&& responder) {
+                   QJsonObject error;
+                   error.insert(QStringLiteral("opId"), 1);
+                   error.insert(QStringLiteral("errorClass"),
+                                static_cast<int>(network::SyncErrorClass::Permanent));
+                   error.insert(QStringLiteral("message"),
+                                QStringLiteral("sale rejected: no open cash session on the PC"));
+
+                   QJsonObject payload;
+                   payload.insert(QStringLiteral("ok"), false);
+                   payload.insert(QStringLiteral("applied"), QJsonArray());
+                   payload.insert(QStringLiteral("errors"), QJsonArray{error});
+                   responder.write(QJsonDocument(payload),
+                                   QHttpServerResponder::StatusCode::Ok);
+               });
+    QVERIFY(fake.listen(QHostAddress::LocalHost, 0));
+    const quint16 port = fake.serverPorts().isEmpty() ? 0 : fake.serverPorts().first();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+
+    QVariantMap item;
+    item.insert(QStringLiteral("productId"), 7);
+    item.insert(QStringLiteral("quantity"), 1);
+    item.insert(QStringLiteral("unitPriceCents"), 100);
+    item.insert(QStringLiteral("unitKind"), QStringLiteral("piece"));
+    item.insert(QStringLiteral("piecesConsumed"), 1);
+
+    QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
+    const bool ok = backend.sendSale(QVariantList{item}, 1.0,
+                                     QStringLiteral("http://127.0.0.1:%1").arg(port),
+                                     QStringLiteral("key"));
+    QVERIFY(!ok);
+    QVERIFY(statusSpy.count() >= 1);
+    const QString status = statusSpy.last().at(0).toString();
+    QVERIFY2(status.contains(QStringLiteral("no open cash session")), qPrintable(status));
+    QVERIFY2(!status.contains(QStringLiteral("HTTP 200")), qPrintable(status));
+    QVERIFY2(backend.lastError().contains(QStringLiteral("no open cash session")),
+             qPrintable(backend.lastError()));
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)
