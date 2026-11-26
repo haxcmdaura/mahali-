@@ -166,7 +166,7 @@ SyncBatchResult SyncProcessor::process(const QByteArray& body, const QByteArray&
                 sessionId = open->id;
             } else {
                 sessionId = sessions.openAuto(
-                    QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+                    QDateTime::currentDateTime().toString(Qt::ISODateWithMs));
                 if (sessionId <= 0) {
                     result.errors.append({ op.value(QStringLiteral("opId")).toInt(),
                                            SyncErrorClass::Retry,
@@ -267,7 +267,7 @@ SyncBatchResult SyncProcessor::processJson(const QJsonArray& ops)
                 sessionId = open->id;
             } else {
                 sessionId = sessions.openAuto(
-                    QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+                    QDateTime::currentDateTime().toString(Qt::ISODateWithMs));
                 if (sessionId <= 0) {
                     result.errors.append({ opId, SyncErrorClass::Retry,
                                            QStringLiteral("failed to auto-open cash session: %1")
