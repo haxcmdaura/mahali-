@@ -21,7 +21,9 @@ qt_add_qml_module(mahali-android
     VERSION 1.0
     QML_FILES
         qml/main.qml
-        qml/ProductListPage.qml)
+        qml/PosPage.qml
+        qml/ProductListPage.qml
+        qml/PlaceholderPage.qml)
 
 # No custom Android package source dir yet. Qt for Android will generate
 # a default AndroidManifest.xml internally, so we let it fall back to its
