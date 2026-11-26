@@ -3,6 +3,8 @@
 #include <QDateTime>
 #include <QJsonArray>
 #include <QJsonDocument>
+#include <QSqlError>
+#include <QSqlQuery>
 
 #include "cash_session_repository.h"
 #include "sync_protocol.h"
@@ -61,6 +63,24 @@ QString validateOpIdentity(const QJsonObject& op)
         return QStringLiteral("opId must be a positive number");
     }
     return QString();
+}
+
+// The auto-opened session is inserted before SaleService starts its own sale
+// transaction, so a later refusal can leave it behind unless it is removed. The
+// guard on cash_movements makes this safe if another sale already used it; an
+// empty auto session is exactly the row to remove.
+void discardEmptyAutoSession(app::data::Database& db, int sessionId)
+{
+    QSqlQuery query(db.handle());
+    query.prepare(QStringLiteral(
+        "DELETE FROM cash_sessions "
+        "WHERE id = ? AND opening_float_cents = 0 "
+        "AND NOT EXISTS (SELECT 1 FROM cash_movements WHERE session_id = ?)"));
+    query.addBindValue(sessionId);
+    query.addBindValue(sessionId);
+    if (!query.exec()) {
+        db.recordError(query.lastError(), QStringLiteral("SyncProcessor::discardEmptyAutoSession"));
+    }
 }
 
 } // namespace
@@ -135,18 +155,31 @@ SyncBatchResult SyncProcessor::process(const QByteArray& body, const QByteArray&
         SyncAppliedOp applied;
         const int type = op.value(QStringLiteral("type")).toInt();
 
-        const app::data::CashSessionRepository sessions(m_db);
+        app::data::CashSessionRepository sessions(m_db);
         const auto open = sessions.findOpen();
 
         switch (type) {
         case static_cast<int>(app::core::SyncOpType::Sale): {
-            if (!open.has_value()) {
-                result.errors.append({ op.value(QStringLiteral("opId")).toInt(),
-                                       SyncErrorClass::Retry,
-                                       QStringLiteral("no open cash session on the PC; open one in the desktop app and retry") });
-                continue;
+            int sessionId = 0;
+            bool autoOpened = false;
+            if (open.has_value()) {
+                sessionId = open->id;
+            } else {
+                sessionId = sessions.openAuto(
+                    QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+                if (sessionId <= 0) {
+                    result.errors.append({ op.value(QStringLiteral("opId")).toInt(),
+                                           SyncErrorClass::Retry,
+                                           QStringLiteral("failed to auto-open cash session: %1")
+                                               .arg(m_db.lastError()) });
+                    continue;
+                }
+                autoOpened = true;
             }
-            applied = applySale(op, open->id, &error);
+            applied = applySale(op, sessionId, &error);
+            if (autoOpened && !error.isEmpty()) {
+                discardEmptyAutoSession(m_db, sessionId);
+            }
             break;
         }
         case static_cast<int>(app::core::SyncOpType::CustomerDebt): {
@@ -223,17 +256,30 @@ SyncBatchResult SyncProcessor::processJson(const QJsonArray& ops)
         SyncAppliedOp applied;
         const int type = op.value(QStringLiteral("type")).toInt();
 
-        const app::data::CashSessionRepository sessions(m_db);
+        app::data::CashSessionRepository sessions(m_db);
         const auto open = sessions.findOpen();
 
         switch (type) {
         case static_cast<int>(app::core::SyncOpType::Sale): {
-            if (!open.has_value()) {
-                result.errors.append({ opId, SyncErrorClass::Retry,
-                                       QStringLiteral("no open cash session on the PC; open one in the desktop app and retry") });
-                continue;
+            int sessionId = 0;
+            bool autoOpened = false;
+            if (open.has_value()) {
+                sessionId = open->id;
+            } else {
+                sessionId = sessions.openAuto(
+                    QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+                if (sessionId <= 0) {
+                    result.errors.append({ opId, SyncErrorClass::Retry,
+                                           QStringLiteral("failed to auto-open cash session: %1")
+                                               .arg(m_db.lastError()) });
+                    continue;
+                }
+                autoOpened = true;
             }
-            applied = applySale(op, open->id, &error);
+            applied = applySale(op, sessionId, &error);
+            if (autoOpened && !error.isEmpty()) {
+                discardEmptyAutoSession(m_db, sessionId);
+            }
             break;
         }
         case static_cast<int>(app::core::SyncOpType::CustomerDebt): {

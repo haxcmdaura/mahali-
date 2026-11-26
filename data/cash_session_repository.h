@@ -33,6 +33,13 @@ public:
     // expectedCents and varianceCents are not guarded, because a negative
     // variance is a real result — a till that came up short.
     int open(long long openingFloatCents);
+
+    // Opens a session without requiring an opening float. Used for sessions
+    // opened automatically when a remote sale arrives and the desktop has no
+    // open session. opening_float_cents = 0 is the marker for "auto" — open()
+    // still rejects 0. Does NOT manage its own transaction; the caller does.
+    int openAuto(const QString& openedAtIso);
+
     bool close(int sessionId, long long closingCountedCents, long long expectedCents, long long varianceCents);
 
     // Validates the session's cash movements against the originating documents.

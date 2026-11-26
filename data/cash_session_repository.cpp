@@ -112,6 +112,24 @@ int CashSessionRepository::open(long long openingFloatCents)
     return query.lastInsertId().toInt();
 }
 
+int CashSessionRepository::openAuto(const QString& openedAtIso)
+{
+    // No findOpen() pre-check on purpose: the partial UNIQUE index on
+    // status='open' is the single-open-session guard, and letting the INSERT
+    // fail keeps this function transaction-agnostic (the caller decides whether
+    // a failed row is rolled back with the sale).
+    QSqlQuery query(m_db.handle());
+    query.prepare(
+        QStringLiteral("INSERT INTO cash_sessions (opened_at, opening_float_cents, status) "
+                       "VALUES (?, 0, 'open')"));
+    query.addBindValue(openedAtIso);
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(), QStringLiteral("CashSessionRepository::openAuto"));
+        return 0;
+    }
+    return query.lastInsertId().toInt();
+}
+
 bool CashSessionRepository::close(int sessionId, long long closingCountedCents, long long expectedCents,
                                   long long varianceCents)
 {

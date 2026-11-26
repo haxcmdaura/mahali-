@@ -157,6 +157,12 @@ private slots:
     void reverse_owner_drawing_returns_false_on_missing();
     void reverse_owner_drawing_returns_true_on_success();
     void cash_session_repo_rejects_zero_open();
+    void openAuto_creates_session_with_zero_float();
+    void openAuto_respects_unique_index();
+    void openAuto_open_still_rejects_zero();
+    void sync_sale_without_session_creates_auto_session();
+    void sync_sale_uses_existing_session_when_present();
+    void sync_sale_rolls_back_auto_session_on_apply_failure();
     void cash_session_repo_rejects_negative_close();
     void close_returns_false_for_missing_session();
     void open_refuses_when_session_already_open();
@@ -3566,6 +3572,173 @@ void DataLayerTest::open_refuses_when_session_already_open()
     const int next = sessionRepo.open(3000);
     QVERIFY(next > 0);
     QVERIFY(sessionRepo.close(next, 3000, 3000, 0));
+}
+
+void DataLayerTest::openAuto_creates_session_with_zero_float()
+{
+    data::Database db(m_dir.filePath(QStringLiteral("auto-session-open.sqlite")));
+    data::CashSessionRepository sessions(db);
+
+    const int id = sessions.openAuto(QStringLiteral("2026-11-26T10:00:00.000Z"));
+    QVERIFY(id > 0);
+
+    const auto stored = sessions.findById(id);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->openingFloatCents, 0LL);
+    QCOMPARE(stored->status, QStringLiteral("open"));
+    QCOMPARE(stored->openedAt,
+             QDateTime::fromString(QStringLiteral("2026-11-26T10:00:00.000Z"),
+                                   Qt::ISODateWithMs));
+    const auto open = sessions.findOpen();
+    QVERIFY(open.has_value());
+    QCOMPARE(open->id, id);
+}
+
+void DataLayerTest::openAuto_respects_unique_index()
+{
+    data::Database db(m_dir.filePath(QStringLiteral("auto-session-unique.sqlite")));
+    data::CashSessionRepository sessions(db);
+
+    const int first = sessions.openAuto(QStringLiteral("2026-11-26T10:00:00.000Z"));
+    QVERIFY(first > 0);
+
+    // The partial UNIQUE index on status='open' is the guard: no pre-check.
+    QCOMPARE(sessions.openAuto(QStringLiteral("2026-11-26T11:00:00.000Z")), 0);
+
+    const auto open = sessions.findOpen();
+    QVERIFY(open.has_value());
+    QCOMPARE(open->id, first);
+    QCOMPARE(open->openingFloatCents, 0LL);
+}
+
+void DataLayerTest::openAuto_open_still_rejects_zero()
+{
+    data::Database db(m_dir.filePath(QStringLiteral("auto-session-open-zero.sqlite")));
+    data::CashSessionRepository sessions(db);
+
+    QCOMPARE(sessions.open(0), 0);
+    QVERIFY(!sessions.findOpen().has_value());
+}
+
+void DataLayerTest::sync_sale_without_session_creates_auto_session()
+{
+    data::Database db(m_dir.filePath(QStringLiteral("sync-auto-session.sqlite")));
+    data::ProductRepository products(db);
+    core::Product product;
+    product.barcode = QStringLiteral("AUTO-1");
+    product.name = QStringLiteral("منتج-تلقائي");
+    product.salePriceCents = 100;
+    product.costPriceCents = 40;
+    const int productId = products.save(product);
+    QVERIFY(productId > 0);
+    products.adjustStock(productId, 10, QStringLiteral("opening"));
+    QVERIFY(!data::CashSessionRepository(db).findOpen().has_value());
+
+    QJsonObject item;
+    item.insert(QStringLiteral("productId"), productId);
+    item.insert(QStringLiteral("quantity"), 1);
+    item.insert(QStringLiteral("unitPriceCents"), 100);
+    QJsonObject op;
+    op.insert(QStringLiteral("opId"), 1);
+    op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
+    op.insert(QStringLiteral("entityId"), 0);
+    op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    op.insert(QStringLiteral("deviceId"), QStringLiteral("auto-device"));
+    op.insert(QStringLiteral("items"), QJsonArray{item});
+
+    network::SyncProcessor processor(db);
+    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    QCOMPARE(result.errors.size(), 0);
+    QCOMPARE(result.applied.size(), 1);
+
+    const auto open = data::CashSessionRepository(db).findOpen();
+    QVERIFY(open.has_value());
+    QCOMPARE(open->openingFloatCents, 0LL);
+
+    QSqlQuery movement(db.handle());
+    movement.prepare(QStringLiteral(
+        "SELECT session_id, amount_cents FROM cash_movements "
+        "WHERE ref_type = 'sale' AND ref_id = ?"));
+    movement.addBindValue(result.applied[0].entityId);
+    QVERIFY(movement.exec());
+    QVERIFY(movement.next());
+    QCOMPARE(movement.value(0).toInt(), open->id);
+    QCOMPARE(movement.value(1).toLongLong(), 100LL);
+    QCOMPARE(data::SaleRepository(db).findAll().size(), std::size_t(1));
+}
+
+void DataLayerTest::sync_sale_uses_existing_session_when_present()
+{
+    data::Database db(m_dir.filePath(QStringLiteral("sync-existing-session.sqlite")));
+    data::ProductRepository products(db);
+    core::Product product;
+    product.barcode = QStringLiteral("AUTO-2");
+    product.name = QStringLiteral("منتج-جلسة");
+    product.salePriceCents = 100;
+    product.costPriceCents = 40;
+    const int productId = products.save(product);
+    QVERIFY(productId > 0);
+    products.adjustStock(productId, 10, QStringLiteral("opening"));
+
+    data::CashSessionRepository sessions(db);
+    const int manualId = sessions.open(5000);
+    QVERIFY(manualId > 0);
+
+    QJsonObject item;
+    item.insert(QStringLiteral("productId"), productId);
+    item.insert(QStringLiteral("quantity"), 1);
+    item.insert(QStringLiteral("unitPriceCents"), 100);
+    QJsonObject op;
+    op.insert(QStringLiteral("opId"), 2);
+    op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
+    op.insert(QStringLiteral("entityId"), 0);
+    op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    op.insert(QStringLiteral("deviceId"), QStringLiteral("auto-device"));
+    op.insert(QStringLiteral("items"), QJsonArray{item});
+
+    network::SyncProcessor processor(db);
+    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    QCOMPARE(result.errors.size(), 0);
+    QCOMPARE(result.applied.size(), 1);
+
+    const auto open = sessions.findOpen();
+    QVERIFY(open.has_value());
+    QCOMPARE(open->id, manualId);
+    QCOMPARE(open->openingFloatCents, 5000LL);
+
+    QSqlQuery count(db.handle());
+    QVERIFY(count.exec(QStringLiteral("SELECT COUNT(*) FROM cash_sessions")));
+    QVERIFY(count.next());
+    QCOMPARE(count.value(0).toInt(), 1);
+}
+
+void DataLayerTest::sync_sale_rolls_back_auto_session_on_apply_failure()
+{
+    data::Database db(m_dir.filePath(QStringLiteral("sync-auto-session-failure.sqlite")));
+    QVERIFY(!data::CashSessionRepository(db).findOpen().has_value());
+
+    QJsonObject item;
+    item.insert(QStringLiteral("productId"), 999999);
+    item.insert(QStringLiteral("quantity"), 1);
+    item.insert(QStringLiteral("unitPriceCents"), 100);
+    QJsonObject op;
+    op.insert(QStringLiteral("opId"), 3);
+    op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
+    op.insert(QStringLiteral("entityId"), 0);
+    op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    op.insert(QStringLiteral("deviceId"), QStringLiteral("auto-device"));
+    op.insert(QStringLiteral("items"), QJsonArray{item});
+
+    network::SyncProcessor processor(db);
+    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    QCOMPARE(result.applied.size(), 0);
+    QCOMPARE(result.errors.size(), 1);
+
+    QVERIFY(!data::CashSessionRepository(db).findOpen().has_value());
+    QCOMPARE(data::SaleRepository(db).findAll().size(), std::size_t(0));
 }
 
 // Captures warnings while a database is opened, so the degraded path in
