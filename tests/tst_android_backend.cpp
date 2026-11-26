@@ -18,6 +18,7 @@
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
+#include "data/stock_movement_repository.h"
 #include "data/sync_outbox_repository.h"
 #include "network/sync_protocol.h"
 #include "network/sync_server.h"
@@ -39,6 +40,38 @@ int seedProduct(data::Database& db, const QString& barcode, long long stock)
         products.adjustStock(id, stock, QStringLiteral("opening"));
     }
     return id;
+}
+
+int seedWeightProduct(data::Database& db, const QString& barcode, const QString& name,
+                      long long pricePerKgCents, long long costPerKgCents,
+                      long long gramsInStock)
+{
+    data::ProductRepository products(db);
+    core::Product product;
+    product.barcode = barcode;
+    product.name = name;
+    product.soldByWeight = true;
+    product.unit = QStringLiteral("غ");
+    product.salePriceCents = pricePerKgCents;
+    product.costPriceCents = costPerKgCents;
+    const int id = products.save(product);
+    if (id > 0) {
+        // ProductRepository::save writes a new product with quantity 0; the
+        // opening shelf count is a stock movement, exactly as on the desktop.
+        products.adjustStock(id, gramsInStock, QStringLiteral("opening"));
+    }
+    return id;
+}
+
+QVariantMap weightItem(int productId, long long grams, long long pricePerKgCents)
+{
+    QVariantMap item;
+    item.insert(QStringLiteral("productId"), productId);
+    item.insert(QStringLiteral("quantity"), grams);
+    item.insert(QStringLiteral("unitPriceCents"), pricePerKgCents);
+    item.insert(QStringLiteral("unitKind"), QStringLiteral("weight"));
+    item.insert(QStringLiteral("piecesConsumed"), grams);
+    return item;
 }
 
 QVariantList oneItem(int productId)
@@ -89,6 +122,9 @@ private slots:
     void pending_sale_survives_backend_restart();
     void flush_outbox_syncs_after_server_returns();
     void replayed_pending_sale_does_not_duplicate_on_server();
+    void weight_sale_persists_correct_fields();
+    void mixed_cart_piece_and_weight_totals_correct();
+    void weight_sale_rejected_if_product_not_weighted();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -536,6 +572,111 @@ void AndroidBackendTest::replayed_pending_sale_does_not_duplicate_on_server()
     QCOMPARE(pendingCount(backend), 0);
     QCOMPARE(data::SaleRepository(serverDb).findAll().size(), std::size_t(1));
     QCOMPARE(data::AppliedOpRepository(serverDb).count(), 1);
+}
+
+void AndroidBackendTest::weight_sale_persists_correct_fields()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedWeightProduct(phoneDb, QStringLiteral("W-1"),
+                                            QStringLiteral("لوز"), 120000, 100000, 10000);
+    QVERIFY(productId > 0);
+
+    AndroidBackend backend(phoneDb);
+    const bool ok = backend.sendSale(QVariantList{weightItem(productId, 250, 120000)},
+                                     300.0, QStringLiteral("http://127.0.0.1:1"),
+                                     QStringLiteral("key"));
+    QVERIFY(ok);
+
+    const auto sales = data::SaleRepository(phoneDb).findAll();
+    QCOMPARE(sales.size(), std::size_t(1));
+    QCOMPARE(sales.front().totalCents, 30000LL);
+
+    const auto lines = data::SaleItemRepository(phoneDb).findBySaleId(sales.front().id);
+    QCOMPARE(lines.size(), std::size_t(1));
+    QCOMPARE(lines.front().quantity, 250LL);
+    QCOMPARE(lines.front().unitKind, QStringLiteral("weight"));
+    QCOMPARE(lines.front().piecesConsumed, 250LL);
+    QCOMPARE(lines.front().unitPriceCents, 120000LL);
+    QCOMPARE(lines.front().unitCostCents, 100000LL);
+
+    const auto movements = data::StockMovementRepository(phoneDb).findByProductId(productId);
+    QVERIFY(!movements.empty());
+    QCOMPARE(movements.back().delta, -250LL);
+    QCOMPARE(data::ProductRepository(phoneDb).findById(productId)->quantity, 9750LL);
+}
+
+void AndroidBackendTest::mixed_cart_piece_and_weight_totals_correct()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+
+    data::ProductRepository products(phoneDb);
+    core::Product piece;
+    piece.barcode = QStringLiteral("P-1");
+    piece.name = QStringLiteral("قطعة");
+    piece.salePriceCents = 500;
+    piece.costPriceCents = 200;
+    const int pieceId = products.save(piece);
+    QVERIFY(pieceId > 0);
+    products.adjustStock(pieceId, 10, QStringLiteral("opening"));
+
+    const int weightId = seedWeightProduct(phoneDb, QStringLiteral("W-2"),
+                                           QStringLiteral("لوز"), 120000, 100000, 10000);
+    QVERIFY(weightId > 0);
+
+    QVariantMap pieceLine;
+    pieceLine.insert(QStringLiteral("productId"), pieceId);
+    pieceLine.insert(QStringLiteral("quantity"), 2);
+    pieceLine.insert(QStringLiteral("unitPriceCents"), 500);
+    pieceLine.insert(QStringLiteral("unitKind"), QStringLiteral("piece"));
+    pieceLine.insert(QStringLiteral("piecesConsumed"), 2);
+
+    AndroidBackend backend(phoneDb);
+    const bool ok = backend.sendSale(
+        QVariantList{pieceLine, weightItem(weightId, 250, 120000)},
+        310.0, QStringLiteral("http://127.0.0.1:1"), QStringLiteral("key"));
+    QVERIFY(ok);
+
+    const auto sales = data::SaleRepository(phoneDb).findAll();
+    QCOMPARE(sales.size(), std::size_t(1));
+    QCOMPARE(sales.front().totalCents, 31000LL);
+}
+
+void AndroidBackendTest::weight_sale_rejected_if_product_not_weighted()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+
+    data::ProductRepository products(phoneDb);
+    core::Product piece;
+    piece.barcode = QStringLiteral("P-2");
+    piece.name = QStringLiteral("قطعة");
+    piece.salePriceCents = 500;
+    piece.costPriceCents = 200;
+    const int pieceId = products.save(piece);
+    QVERIFY(pieceId > 0);
+    products.adjustStock(pieceId, 10, QStringLiteral("opening"));
+
+    AndroidBackend backend(phoneDb);
+    const bool ok = backend.sendSale(
+        QVariantList{weightItem(pieceId, 250, 500)},
+        125.0, QStringLiteral("http://127.0.0.1:1"), QStringLiteral("key"));
+
+    // The local resolver refuses a weight line for a non-weight product, so
+    // nothing is written and no outbox row is queued. The PC applies the same
+    // rule even if a malformed payload reached it.
+    QVERIFY(!ok);
+    QCOMPARE(data::SaleRepository(phoneDb).findAll().size(), std::size_t(0));
+    QCOMPARE(data::SyncOutboxRepository(phoneDb).countPending(), 0);
+    QVERIFY2(backend.lastError().contains(QStringLiteral("not sold by weight")),
+             qPrintable(backend.lastError()));
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)

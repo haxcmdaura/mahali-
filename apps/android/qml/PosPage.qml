@@ -21,30 +21,80 @@ Page {
     property string lastBackendStatus: ""
     property string checkoutStatus: ""
     property bool checkoutOk: false
+    property var pendingWeightProduct: null
 
     function money(cents) {
         return (cents / 100).toFixed(2)
     }
 
     function recalculateCart() {
-        var units = 0
         var cents = 0
         for (var i = 0; i < cartModel.count; ++i) {
             var row = cartModel.get(i)
-            units += row.quantity
-            cents += row.quantity * row.unitPriceCents
+            if (row.unitKind === "weight")
+                cents += Math.floor(row.unitPriceCents * row.quantity / 1000)
+            else
+                cents += row.unitPriceCents * row.quantity
         }
-        root.cartItemCount = units
         root.cartTotalCents = cents
+    }
+
+    function weightLineTotalCents(product, grams) {
+        if (!product || grams <= 0)
+            return 0
+        return Math.floor(product.salePriceCents * grams / 1000)
+    }
+
+    function cartGramsFor(productId) {
+        var grams = 0
+        for (var i = 0; i < cartModel.count; ++i) {
+            var row = cartModel.get(i)
+            if (row.productId === productId && row.unitKind === "weight")
+                grams += row.quantity
+        }
+        return grams
+    }
+
+    function openWeightDialog(product) {
+        root.pendingWeightProduct = product
+        weightField.text = ""
+        weightDialog.open()
+        weightField.forceActiveFocus()
+    }
+
+    function addWeightProduct(product, grams) {
+        if (!product || grams <= 0)
+            return
+        for (var i = 0; i < cartModel.count; ++i) {
+            var row = cartModel.get(i)
+            if (row.productId === product.id && row.unitKind === "weight") {
+                cartModel.setProperty(i, "quantity", row.quantity + grams)
+                recalculateCart()
+                return
+            }
+        }
+        cartModel.append({
+            productId: product.id,
+            name: product.name,
+            unitPriceCents: product.salePriceCents,
+            quantity: grams,
+            unitKind: "weight"
+        })
+        recalculateCart()
     }
 
     function addProduct(product) {
         if (!product || product.id === undefined)
             return
+        if (product.soldByWeight) {
+            openWeightDialog(product)
+            return
+        }
 
         root.checkoutStatus = ""
         for (var i = 0; i < cartModel.count; ++i) {
-            if (cartModel.get(i).productId === product.id) {
+            if (cartModel.get(i).productId === product.id
+                    && cartModel.get(i).unitKind !== "weight") {
                 cartModel.setProperty(i, "quantity", cartModel.get(i).quantity + 1)
                 recalculateCart()
                 return
@@ -55,7 +105,8 @@ Page {
             productId: product.id,
             name: product.name,
             unitPriceCents: product.salePriceCents,
-            quantity: 1
+            quantity: 1,
+            unitKind: "piece"
         })
         recalculateCart()
     }
@@ -135,7 +186,7 @@ Page {
                 productId: row.productId,
                 quantity: row.quantity,
                 unitPriceCents: row.unitPriceCents,
-                unitKind: "piece",
+                unitKind: row.unitKind,
                 piecesConsumed: row.quantity
             })
         }
@@ -324,7 +375,9 @@ Page {
 
                             Label {
                                 Layout.fillWidth: true
-                                text: root.money(model.unitPriceCents) + " × " + model.quantity
+                                text: model.unitKind === "weight"
+                                      ? model.name + " — " + model.quantity + " غ"
+                                      : root.money(model.unitPriceCents) + " × " + model.quantity
                                 font.pixelSize: 12
                                 opacity: 0.7
                             }
@@ -334,6 +387,7 @@ Page {
                             text: "−"
                             implicitWidth: 44
                             implicitHeight: 44
+                            visible: model.unitKind !== "weight"
                             onClicked: root.changeQuantity(index, -1)
                         }
 
@@ -348,11 +402,14 @@ Page {
                             text: "+"
                             implicitWidth: 44
                             implicitHeight: 44
+                            visible: model.unitKind !== "weight"
                             onClicked: root.changeQuantity(index, 1)
                         }
 
                         Label {
-                            text: root.money(model.unitPriceCents * model.quantity)
+                            text: model.unitKind === "weight"
+                                  ? root.money(Math.floor(model.unitPriceCents * model.quantity / 1000))
+                                  : root.money(model.unitPriceCents * model.quantity)
                             Layout.preferredWidth: 76
                             horizontalAlignment: Text.AlignRight
                             font.bold: true
@@ -431,6 +488,131 @@ Page {
                     font.bold: true
                     enabled: cartModel.count > 0
                     onClicked: root.checkout()
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: weightDialog
+        parent: Overlay.overlay
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
+        width: Math.min(parent.width - 32, 420)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        title: qsTr("بيع بالوزن — ")
+               + (root.pendingWeightProduct ? root.pendingWeightProduct.name : "")
+        readonly property int gramsValue: parseInt(weightField.text) || 0
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("السعر/كغ: %1 — الإجمالي: %2")
+                      .arg(root.money(root.pendingWeightProduct
+                                      ? root.pendingWeightProduct.salePriceCents : 0))
+                      .arg(root.money(root.weightLineTotalCents(root.pendingWeightProduct,
+                                                                weightDialog.gramsValue)))
+            }
+
+            TextField {
+                id: weightField
+                objectName: "weightField"
+                Layout.fillWidth: true
+                Layout.minimumHeight: 48
+                placeholderText: qsTr("الوزن (غرام)")
+                inputMethodHints: Qt.ImhDigitsOnly
+                validator: IntValidator { bottom: 1; top: 100000 }
+
+                function currentGrams() {
+                    return parseInt(text) || 0
+                }
+            }
+
+            Label {
+                Layout.fillWidth: true
+                visible: root.pendingWeightProduct
+                         && root.cartGramsFor(root.pendingWeightProduct.id) > 0
+                text: qsTr("في السلة حالياً: %1 غ")
+                      .arg(root.pendingWeightProduct
+                           ? root.cartGramsFor(root.pendingWeightProduct.id) : 0)
+                opacity: 0.7
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("إلغاء")
+                    onClicked: weightDialog.close()
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("إضافة للسلة")
+                    enabled: weightDialog.gramsValue > 0
+                    onClicked: {
+                        var grams = weightDialog.gramsValue
+                        if (grams <= 0)
+                            return
+                        if (grams > 2000) {
+                            weightConfirmDialog.grams = grams
+                            weightConfirmDialog.open()
+                            return
+                        }
+                        root.addWeightProduct(root.pendingWeightProduct, grams)
+                        weightDialog.close()
+                    }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: weightConfirmDialog
+        parent: Overlay.overlay
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
+        width: Math.min(parent.width - 32, 360)
+        modal: true
+        focus: true
+        property int grams: 0
+        title: qsTr("تأكيد الوزن")
+
+        ColumnLayout {
+            anchors.fill: parent
+            spacing: 12
+
+            Label {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                text: qsTr("هل الوزن %1 غرام صحيح ؟").arg(weightConfirmDialog.grams)
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("إلغاء")
+                    onClicked: weightConfirmDialog.close()
+                }
+
+                Button {
+                    Layout.fillWidth: true
+                    text: qsTr("نعم")
+                    onClicked: {
+                        root.addWeightProduct(root.pendingWeightProduct,
+                                              weightConfirmDialog.grams)
+                        weightConfirmDialog.close()
+                        weightDialog.close()
+                    }
                 }
             }
         }
