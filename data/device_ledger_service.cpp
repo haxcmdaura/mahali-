@@ -122,11 +122,17 @@ DeviceOpResult DeviceLedgerService::recordSale(const QVector<core::SaleItem>& it
         return result;
     }
 
-    const auto session = m_cashSessions.findById(cashSessionId);
-    if (!session.has_value() || session->status != QStringLiteral("open")) {
-        m_db.rollback();
-        result.error = QStringLiteral("cash session is not open");
-        return result;
+    // A local till must prove its session is open. A queued mobile sale passes
+    // 0: it has no drawer here, and the PC will place the cash into its own
+    // open session when the outbox drains.
+    std::optional<core::CashSession> session;
+    if (cashSessionId > 0) {
+        session = m_cashSessions.findById(cashSessionId);
+        if (!session.has_value() || session->status != QStringLiteral("open")) {
+            m_db.rollback();
+            result.error = QStringLiteral("cash session is not open");
+            return result;
+        }
     }
 
     QString resolveError;
@@ -211,15 +217,17 @@ DeviceOpResult DeviceLedgerService::recordSale(const QVector<core::SaleItem>& it
         return result;
     }
 
-    QString movementError;
-    const std::optional<int> movementId = cashDrawer::recordMoneyIn(
-        m_db, session->id, core::cashMovementType::kSale, total,
-        QStringLiteral("Sale #%1").arg(saleId), QStringLiteral("the sale"),
-        QStringLiteral("sale"), saleId, &movementError);
-    if (!movementId.has_value()) {
-        m_db.rollback();
-        result.error = movementError;
-        return result;
+    if (session.has_value()) {
+        QString movementError;
+        const std::optional<int> movementId = cashDrawer::recordMoneyIn(
+            m_db, session->id, core::cashMovementType::kSale, total,
+            QStringLiteral("Sale #%1").arg(saleId), QStringLiteral("the sale"),
+            QStringLiteral("sale"), saleId, &movementError);
+        if (!movementId.has_value()) {
+            m_db.rollback();
+            result.error = movementError;
+            return result;
+        }
     }
 
     QString error;

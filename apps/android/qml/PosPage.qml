@@ -4,6 +4,9 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
+// Sales are offline-first now: backend.sendSale() commits the sale and its
+// outbox row locally before returning. The network flush is asynchronous, so a
+// true return means "saved on this phone", not "the PC already has it".
 Page {
     id: root
 
@@ -125,17 +128,6 @@ Page {
             root.checkoutStatus = qsTr("Le panier est vide")
             return
         }
-        if (root.serverAddress.length === 0) {
-            root.checkoutOk = false
-            root.checkoutStatus = qsTr("Renseignez l'adresse du PC via Connexion.")
-            return
-        }
-        if (root.syncKey.length === 0) {
-            root.checkoutOk = false
-            root.checkoutStatus = qsTr("Renseignez la clé de synchronisation via Connexion.")
-            return
-        }
-
         var payload = []
         for (var i = 0; i < cartModel.count; ++i) {
             var row = cartModel.get(i)
@@ -153,7 +145,9 @@ Page {
                                   root.serverUrl, root.syncKey)
         root.checkoutOk = ok
         if (ok) {
-            root.checkoutStatus = qsTr("Vente envoyée avec succès")
+            root.checkoutStatus = root.lastBackendStatus.length > 0
+                    ? root.lastBackendStatus
+                    : qsTr("Vente enregistrée localement")
             clearCart()
             searchField.forceActiveFocus()
         } else {
@@ -186,6 +180,24 @@ Page {
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
+
+        Label {
+            id: syncIndicator
+            Layout.fillWidth: true
+            Layout.leftMargin: 12
+            Layout.rightMargin: 12
+            Layout.topMargin: 8
+            font.pixelSize: 12
+            wrapMode: Text.WordWrap
+            text: backend.syncing
+                  ? qsTr("جاري المزامنة...")
+                  : backend.pendingCount > 0
+                    ? qsTr("غير متصل — %1 بيع في الانتظار").arg(backend.pendingCount)
+                    : qsTr("متزامن ✓")
+            color: backend.syncing
+                   ? Material.accent
+                   : backend.pendingCount > 0 ? "#b45309" : "#15803d"
+        }
 
         TextField {
             id: searchField
@@ -418,8 +430,6 @@ Page {
                     font.pixelSize: 18
                     font.bold: true
                     enabled: cartModel.count > 0
-                             && root.serverAddress.length > 0
-                             && root.syncKey.length > 0
                     onClicked: root.checkout()
                 }
             }

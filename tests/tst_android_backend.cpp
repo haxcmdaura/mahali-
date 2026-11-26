@@ -7,15 +7,73 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
+#include <QSqlQuery>
+#include <QTcpServer>
 #include <QTemporaryDir>
 
 #include "android_backend.h"
+#include "data/applied_op_repository.h"
+#include "data/cash_session_repository.h"
 #include "data/database.h"
 #include "data/product_repository.h"
+#include "data/sale_item_repository.h"
+#include "data/sale_repository.h"
+#include "data/sync_outbox_repository.h"
 #include "network/sync_protocol.h"
 #include "network/sync_server.h"
 
 using namespace app;
+
+namespace {
+
+int seedProduct(data::Database& db, const QString& barcode, long long stock)
+{
+    data::ProductRepository products(db);
+    core::Product product;
+    product.barcode = barcode;
+    product.name = QStringLiteral("منتج-بيع");
+    product.salePriceCents = 100;
+    product.costPriceCents = 40;
+    const int id = products.save(product);
+    if (id > 0) {
+        products.adjustStock(id, stock, QStringLiteral("opening"));
+    }
+    return id;
+}
+
+QVariantList oneItem(int productId)
+{
+    QVariantMap item;
+    item.insert(QStringLiteral("productId"), productId);
+    item.insert(QStringLiteral("quantity"), 1);
+    item.insert(QStringLiteral("unitPriceCents"), 100);
+    item.insert(QStringLiteral("unitKind"), QStringLiteral("piece"));
+    item.insert(QStringLiteral("piecesConsumed"), 1);
+    return QVariantList{item};
+}
+
+int pendingCount(AndroidBackend& backend)
+{
+    return backend.property("pendingCount").toInt();
+}
+
+void flush(AndroidBackend& backend)
+{
+    QMetaObject::invokeMethod(&backend, "flushOutbox", Qt::DirectConnection);
+}
+
+quint16 freePort()
+{
+    QTcpServer probe;
+    if (!probe.listen(QHostAddress::LocalHost, 0)) {
+        return 0;
+    }
+    const quint16 port = probe.serverPort();
+    probe.close();
+    return port;
+}
+
+} // namespace
 
 class AndroidBackendTest : public QObject
 {
@@ -27,6 +85,10 @@ private slots:
     void sync_products_tolerates_null_and_missing_fields();
     void sync_failure_reports_the_sql_error();
     void send_sale_surfaces_server_error_message();
+    void offline_sale_is_saved_locally_and_queued();
+    void pending_sale_survives_backend_restart();
+    void flush_outbox_syncs_after_server_returns();
+    void replayed_pending_sale_does_not_duplicate_on_server();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -302,7 +364,8 @@ void AndroidBackendTest::sync_failure_reports_the_sql_error()
 }
 
 // A 200 only means the PC answered. The sale itself can still be refused in the
-// JSON body, and the phone must show that reason instead of "HTTP 200".
+// JSON body, and the phone must show that reason instead of "HTTP 200" once the
+// queued operation is flushed.
 void AndroidBackendTest::send_sale_surfaces_server_error_message()
 {
     QHttpServer fake;
@@ -311,7 +374,7 @@ void AndroidBackendTest::send_sale_surfaces_server_error_message()
                    QJsonObject error;
                    error.insert(QStringLiteral("opId"), 1);
                    error.insert(QStringLiteral("errorClass"),
-                                static_cast<int>(network::SyncErrorClass::Permanent));
+                                static_cast<int>(network::SyncErrorClass::Retry));
                    error.insert(QStringLiteral("message"),
                                 QStringLiteral("sale rejected: no open cash session on the PC"));
 
@@ -330,26 +393,149 @@ void AndroidBackendTest::send_sale_surfaces_server_error_message()
     QVERIFY(dir.isValid());
     data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
                            data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("ERR-1"), 10);
+    QVERIFY(productId > 0);
     AndroidBackend backend(phoneDb);
 
-    QVariantMap item;
-    item.insert(QStringLiteral("productId"), 7);
-    item.insert(QStringLiteral("quantity"), 1);
-    item.insert(QStringLiteral("unitPriceCents"), 100);
-    item.insert(QStringLiteral("unitKind"), QStringLiteral("piece"));
-    item.insert(QStringLiteral("piecesConsumed"), 1);
-
-    QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
-    const bool ok = backend.sendSale(QVariantList{item}, 1.0,
+    const bool ok = backend.sendSale(oneItem(productId), 1.0,
                                      QStringLiteral("http://127.0.0.1:%1").arg(port),
                                      QStringLiteral("key"));
-    QVERIFY(!ok);
-    QVERIFY(statusSpy.count() >= 1);
-    const QString status = statusSpy.last().at(0).toString();
-    QVERIFY2(status.contains(QStringLiteral("no open cash session")), qPrintable(status));
-    QVERIFY2(!status.contains(QStringLiteral("HTTP 200")), qPrintable(status));
+    QVERIFY(ok);
+    flush(backend);
+
+    QCOMPARE(pendingCount(backend), 1);
     QVERIFY2(backend.lastError().contains(QStringLiteral("no open cash session")),
              qPrintable(backend.lastError()));
+}
+
+// Offline-first: the sale is committed locally with its outbox row before any
+// network attempt, so a dead LAN leaves it durable rather than lost.
+void AndroidBackendTest::offline_sale_is_saved_locally_and_queued()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("OFF-1"), 10);
+    QVERIFY(productId > 0);
+
+    AndroidBackend backend(phoneDb);
+    QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
+    const bool ok = backend.sendSale(oneItem(productId), 1.0,
+                                     QStringLiteral("http://127.0.0.1:1"),
+                                     QStringLiteral("key"));
+    QVERIFY(ok);
+    QVERIFY(statusSpy.count() >= 1);
+    QVERIFY2(statusSpy.last().at(0).toString().contains(QStringLiteral("saved locally")),
+             qPrintable(statusSpy.last().at(0).toString()));
+
+    const auto sales = data::SaleRepository(phoneDb).findAll();
+    QCOMPARE(sales.size(), std::size_t(1));
+    const auto lines = data::SaleItemRepository(phoneDb).findBySaleId(sales.front().id);
+    QCOMPARE(lines.size(), std::size_t(1));
+    QCOMPARE(lines.front().quantity, 1LL);
+    QCOMPARE(data::SyncOutboxRepository(phoneDb).countPending(), 1);
+    QCOMPARE(pendingCount(backend), 1);
+    QCOMPARE(data::ProductRepository(phoneDb).findById(productId)->quantity, 9LL);
+}
+
+// The outbox lives in the same SQLite file as the sale, so a restart does not
+// lose pending work.
+void AndroidBackendTest::pending_sale_survives_backend_restart()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("phone.sqlite"));
+    int productId = 0;
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        productId = seedProduct(phoneDb, QStringLiteral("RST-1"), 10);
+        QVERIFY(productId > 0);
+        AndroidBackend backend(phoneDb);
+        QVERIFY(backend.sendSale(oneItem(productId), 1.0,
+                                 QStringLiteral("http://127.0.0.1:1"),
+                                 QStringLiteral("key")));
+        QCOMPARE(pendingCount(backend), 1);
+    }
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        AndroidBackend reopened(phoneDb);
+        QCOMPARE(pendingCount(reopened), 1);
+        QCOMPARE(data::SaleRepository(phoneDb).findAll().size(), std::size_t(1));
+    }
+}
+
+// Once the PC is reachable the queue drains without recording a second sale.
+void AndroidBackendTest::flush_outbox_syncs_after_server_returns()
+{
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("SYNC-1"), 10);
+    QVERIFY(productId > 0);
+    AndroidBackend backend(phoneDb);
+    QVERIFY(backend.sendSale(oneItem(productId), 1.0,
+                             QStringLiteral("http://127.0.0.1:%1").arg(port),
+                             QStringLiteral("key")));
+    QCOMPARE(pendingCount(backend), 1);
+
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    QCOMPARE(seedProduct(serverDb, QStringLiteral("SYNC-1"), 10), productId);
+    QVERIFY(data::CashSessionRepository(serverDb).open(5000) > 0);
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, port));
+
+    flush(backend);
+
+    QCOMPARE(pendingCount(backend), 0);
+    QCOMPARE(data::SyncOutboxRepository(phoneDb).countPending(), 0);
+    QCOMPARE(data::SaleRepository(serverDb).findAll().size(), std::size_t(1));
+}
+
+// Simulates an ACK that never reached the phone: the server already applied the
+// operation, the outbox row is pending again, and the same opId is replayed.
+void AndroidBackendTest::replayed_pending_sale_does_not_duplicate_on_server()
+{
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("ACK-1"), 10);
+    QVERIFY(productId > 0);
+    AndroidBackend backend(phoneDb);
+    QVERIFY(backend.sendSale(oneItem(productId), 1.0,
+                             QStringLiteral("http://127.0.0.1:%1").arg(port),
+                             QStringLiteral("key")));
+    QCOMPARE(pendingCount(backend), 1);
+
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    QCOMPARE(seedProduct(serverDb, QStringLiteral("ACK-1"), 10), productId);
+    QVERIFY(data::CashSessionRepository(serverDb).open(5000) > 0);
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, port));
+
+    flush(backend);
+    QCOMPARE(pendingCount(backend), 0);
+    QCOMPARE(data::SaleRepository(serverDb).findAll().size(), std::size_t(1));
+
+    // The response was lost: the durable row is still there, still pending, and
+    // still carries the original opId.
+    QSqlQuery reset(phoneDb.handle());
+    QVERIFY(reset.exec(QStringLiteral("UPDATE sync_outbox SET status = 'pending'")));
+
+    flush(backend);
+    QCOMPARE(pendingCount(backend), 0);
+    QCOMPARE(data::SaleRepository(serverDb).findAll().size(), std::size_t(1));
+    QCOMPARE(data::AppliedOpRepository(serverDb).count(), 1);
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)

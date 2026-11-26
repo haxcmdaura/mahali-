@@ -6,20 +6,25 @@
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QNetworkAccessManager>
+#include <QNetworkInformation>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QTimer>
 #include <QUrl>
 
 #include <cmath>
 
-#include "core/sync_operation.h"
+#include "core/sale_item.h"
 #include "data/database.h"
 #include "data/device_identity.h"
+#include "data/device_ledger_service.h"
 #include "data/product_repository.h"
-#include "data/sync_sequence_repository.h"
+#include "data/setting_repository.h"
+#include "data/sync_outbox_repository.h"
 #include "network/sync_client.h"
+#include "network/sync_coordinator.h"
 
 namespace {
 
@@ -31,6 +36,23 @@ namespace {
 // field reaches the rest once the UI is up. Paging can replace the cap later;
 // this is the shell.
 constexpr int kMaxProducts = 200;
+
+const QString kServerUrlSetting = QStringLiteral("android_server_url");
+const QString kSyncKeySetting = QStringLiteral("android_sync_key");
+
+QString normalizedBase(QString base)
+{
+    base = base.trimmed();
+    while (base.endsWith(QLatin1Char('/'))) {
+        base.chop(1);
+    }
+    return base;
+}
+
+QUrl syncEndpoint(const QString& base)
+{
+    return QUrl(normalizedBase(base) + QStringLiteral("/api/sync"));
+}
 
 // A missing or JSON-null text field must become "" rather than a null QString:
 // the products columns are NOT NULL and binding a null variant is exactly what
@@ -55,6 +77,24 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     : QObject(parent)
     , m_db(db)
 {
+    loadStoredConnection();
+    refreshPendingCount();
+
+    // A drained queue is always safe to retry: the server's applied_ops journal
+    // makes the same opId idempotent. Anything that was pending when the app was
+    // last closed gets another chance on this launch.
+    QTimer::singleShot(0, this, [this]() { scheduleFlush(); });
+
+    if (QNetworkInformation::loadDefaultBackend()) {
+        if (QNetworkInformation* info = QNetworkInformation::instance()) {
+            connect(info, &QNetworkInformation::reachabilityChanged, this,
+                    [this](QNetworkInformation::Reachability reachability) {
+                        if (reachability != QNetworkInformation::Reachability::Disconnected) {
+                            scheduleFlush();
+                        }
+                    });
+        }
+    }
 }
 
 QVariantList AndroidBackend::products() const
@@ -74,6 +114,133 @@ void AndroidBackend::setLastError(const QString& error)
     }
     m_lastError = error;
     emit lastErrorChanged();
+}
+
+void AndroidBackend::setSyncing(bool syncing)
+{
+    if (m_syncing == syncing) {
+        return;
+    }
+    m_syncing = syncing;
+    emit syncingChanged();
+}
+
+void AndroidBackend::refreshPendingCount()
+{
+    const int pending = app::data::SyncOutboxRepository(m_db).countPending();
+    if (m_pendingCount == pending) {
+        return;
+    }
+    m_pendingCount = pending;
+    emit pendingCountChanged();
+}
+
+void AndroidBackend::rememberConnection(const QString& serverUrl, const QString& key)
+{
+    const QString base = normalizedBase(serverUrl);
+    if (!base.isEmpty()) {
+        m_serverUrl = base;
+    }
+    if (!key.isEmpty()) {
+        m_syncKey = key;
+    }
+
+    app::data::SettingRepository settings(m_db);
+    if (!m_serverUrl.isEmpty()) {
+        settings.set(kServerUrlSetting, m_serverUrl);
+    }
+    if (!m_syncKey.isEmpty()) {
+        settings.set(kSyncKeySetting, m_syncKey);
+    }
+}
+
+void AndroidBackend::loadStoredConnection()
+{
+    app::data::SettingRepository settings(m_db);
+    m_serverUrl = settings.value(kServerUrlSetting).value_or(QString());
+    m_syncKey = settings.value(kSyncKeySetting).value_or(QString());
+}
+
+void AndroidBackend::scheduleFlush()
+{
+    if (m_flushScheduled) {
+        return;
+    }
+    m_flushScheduled = true;
+    // A zero timer keeps the write path immediate while leaving the network
+    // attempt out of the QML call that saved the sale.
+    QTimer::singleShot(0, this, [this]() {
+        m_flushScheduled = false;
+        flushOutbox();
+    });
+}
+
+void AndroidBackend::flushOutbox()
+{
+    refreshPendingCount();
+    if (m_syncing || m_pendingCount == 0) {
+        return;
+    }
+    if (m_serverUrl.isEmpty() || m_syncKey.isEmpty()) {
+        emit syncStatusChanged(QStringLiteral("Sale pending: connect to the PC to sync"));
+        return;
+    }
+
+    const QUrl endpoint = syncEndpoint(m_serverUrl);
+    if (!endpoint.isValid() || endpoint.scheme().isEmpty() || endpoint.host().isEmpty()) {
+        setLastError(QStringLiteral("invalid server URL"));
+        emit syncStatusChanged(QStringLiteral("Sale pending: invalid server URL"));
+        return;
+    }
+
+    setSyncing(true);
+    int permanentFailed = 0;
+    QString lastRejection;
+
+    // One batch at a time, never more than SyncClient's 50-op ceiling. A batch
+    // that makes no progress stops the loop so a dead LAN does not spin here.
+    app::network::SyncCoordinator coordinator(m_db, endpoint, m_syncKey.toUtf8());
+    for (int round = 0; round < 20; ++round) {
+        const int before = coordinator.pendingCount();
+        if (before == 0) {
+            break;
+        }
+        const app::network::SyncDrainResult result = coordinator.drainOnce();
+        refreshPendingCount();
+        if (!result.attempted) {
+            break;
+        }
+        permanentFailed += result.permanentFailed;
+        if (result.permanentFailed > 0 && !result.message.isEmpty()) {
+            lastRejection = result.message;
+        }
+        if (!result.delivered
+            || result.errorClass == app::network::SyncErrorClass::Network
+            || result.errorClass == app::network::SyncErrorClass::Retry
+            || result.keptPending > 0) {
+            const QString reason = result.message.isEmpty()
+                                       ? QStringLiteral("network unavailable")
+                                       : result.message;
+            setLastError(reason);
+            emit syncStatusChanged(QStringLiteral("Sale pending: %1").arg(reason));
+            break;
+        }
+        if (coordinator.pendingCount() >= before) {
+            break;
+        }
+    }
+
+    setSyncing(false);
+    refreshPendingCount();
+    if (permanentFailed > 0) {
+        setLastError(lastRejection.isEmpty()
+                         ? QStringLiteral("the server rejected a sale")
+                         : lastRejection);
+        emit syncStatusChanged(QStringLiteral("Sale rejected: %1").arg(m_lastError));
+    } else if (m_pendingCount == 0) {
+        setLastError(QString());
+        emit syncStatusChanged(QStringLiteral("Sales synced."));
+    }
 }
 
 void AndroidBackend::refresh()
@@ -105,6 +272,7 @@ void AndroidBackend::refresh()
 void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
 {
     setLastError(QString());
+    rememberConnection(serverUrl, key);
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QUrl url(serverUrl + QStringLiteral("/api/products"));
     QNetworkRequest request(url);
@@ -196,6 +364,7 @@ void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
 
         refresh();
         emit syncStatusChanged(QStringLiteral("Sync successful: %1 products.").arg(arr.size()));
+        scheduleFlush();
     });
 }
 
@@ -204,32 +373,19 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount,
 {
     setLastError(QString());
     if (items.isEmpty()) {
-        emit syncStatusChanged(QStringLiteral("Sale sync failed: no items"));
+        emit syncStatusChanged(QStringLiteral("Sale save failed: no items"));
         return false;
     }
     if (!std::isfinite(totalAmount)) {
-        emit syncStatusChanged(QStringLiteral("Sale sync failed: invalid total"));
+        emit syncStatusChanged(QStringLiteral("Sale save failed: invalid total"));
         return false;
     }
 
-    const QString deviceId = app::data::DeviceIdentity::ensure(m_db);
-    if (deviceId.isEmpty()) {
-        emit syncStatusChanged(QStringLiteral("Sale sync failed: no device identity"));
-        return false;
-    }
-
-    app::core::SyncOperation op;
-    op.type = app::core::SyncOpType::Sale;
-    // The server recomputes a sale total from its own product data; this field
-    // only has to be present on the wire. Convert the QML double once, here.
-    op.amountCents = qRound64(totalAmount * 100.0);
-    op.occurredAt = QDateTime::currentDateTime();
-    op.deviceId = deviceId;
-    op.note = QStringLiteral("android");
-
+    QVector<app::core::SaleItem> saleItems;
+    saleItems.reserve(items.size());
     for (const QVariant& value : items) {
         const QVariantMap row = value.toMap();
-        app::core::SyncItem item;
+        app::core::SaleItem item;
         item.productId = row.value(QStringLiteral("productId")).toInt();
         if (item.productId <= 0) {
             item.productId = row.value(QStringLiteral("id")).toInt();
@@ -240,71 +396,27 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount,
         item.piecesConsumed = row.value(QStringLiteral("piecesConsumed")).toLongLong();
 
         if (item.productId <= 0 || item.quantity <= 0 || item.unitPriceCents < 0) {
-            emit syncStatusChanged(QStringLiteral("Sale sync failed: invalid item"));
+            emit syncStatusChanged(QStringLiteral("Sale save failed: invalid item"));
             return false;
         }
-        op.items.append(item);
+        saleItems.append(item);
     }
 
-    // The outbox mints opIds inside a transaction; this direct sender keeps the
-    // same durable sequence so an opId can never be reused.
-    if (!m_db.beginWriteTransaction()) {
-        emit syncStatusChanged(QStringLiteral("Sale sync failed: could not start transaction"));
-        return false;
-    }
-    app::data::SyncSequenceRepository sequence(m_db);
-    op.opId = sequence.nextOpId();
-    if (op.opId <= 0 || !m_db.commit()) {
-        m_db.rollback();
-        emit syncStatusChanged(QStringLiteral("Sale sync failed: could not allocate operation id"));
-        return false;
-    }
-
-    QString base = serverUrl.trimmed();
-    while (base.endsWith(QLatin1Char('/'))) {
-        base.chop(1);
-    }
-    const QUrl endpoint(base + QStringLiteral("/api/sync"));
-    if (!endpoint.isValid() || endpoint.scheme().isEmpty() || endpoint.host().isEmpty()) {
-        emit syncStatusChanged(QStringLiteral("Sale sync failed: invalid server URL"));
+    // One transaction writes the sale, its lines, the stock movement, the
+    // exactly-once opId and the outbox row. If this succeeds the sale is safe
+    // even if the phone dies before the network is touched.
+    app::data::DeviceLedgerService ledger(m_db);
+    const app::data::DeviceOpResult saved =
+        ledger.recordSale(saleItems, /*cashSessionId=*/0, /*adjustmentCents=*/0);
+    if (!saved.ok) {
+        setLastError(saved.error);
+        emit syncStatusChanged(QStringLiteral("Sale save failed: %1").arg(saved.error));
         return false;
     }
 
-    const app::network::SyncSendResult result =
-        app::network::SyncClient::sendBatch(endpoint, syncKey.toUtf8(), { op });
-
-    bool acknowledged = false;
-    for (const app::network::SyncAck& ack : result.acks) {
-        if (ack.ok) {
-            acknowledged = true;
-            break;
-        }
-    }
-
-    const bool ok = result.delivered
-                    && result.errorClass == app::network::SyncErrorClass::None
-                    && acknowledged;
-    if (!ok) {
-        // The server can accept the HTTP request and still refuse the sale in
-        // its JSON body. Surface that operation-level reason, not the status.
-        QString reason;
-        for (const app::network::SyncAck& ack : result.acks) {
-            if (!ack.ok && !ack.message.isEmpty()) {
-                reason = ack.message;
-                break;
-            }
-        }
-        if (reason.isEmpty()) {
-            reason = result.message;
-        }
-        if (reason.isEmpty()) {
-            reason = QStringLiteral("no acknowledgement");
-        }
-        setLastError(reason);
-        emit syncStatusChanged(QStringLiteral("Sale sync failed: %1").arg(reason));
-        return false;
-    }
-
-    emit syncStatusChanged(QStringLiteral("Sale sent."));
+    rememberConnection(serverUrl, syncKey);
+    refreshPendingCount();
+    emit syncStatusChanged(QStringLiteral("Sale saved locally (#%1)").arg(saved.entityId));
+    scheduleFlush();
     return true;
 }

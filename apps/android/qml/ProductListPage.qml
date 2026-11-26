@@ -5,6 +5,8 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 
+// This page also uses backend.sendSale(), which now stores locally first and
+// syncs in the background. A true result means the sale is safe on the phone.
 Page {
     id: root
 
@@ -89,17 +91,6 @@ Page {
             root.checkoutStatus = qsTr("Le panier est vide")
             return
         }
-        if (root.serverAddress.length === 0) {
-            root.checkoutOk = false
-            root.checkoutStatus = qsTr("Renseignez l'adresse du PC via Connexion.")
-            return
-        }
-        if (root.syncKey.length === 0) {
-            root.checkoutOk = false
-            root.checkoutStatus = qsTr("Renseignez la clé de synchronisation via Connexion.")
-            return
-        }
-
         var payload = []
         for (var i = 0; i < cartModel.count; ++i) {
             var row = cartModel.get(i)
@@ -117,7 +108,9 @@ Page {
                                   root.serverUrl, root.syncKey)
         root.checkoutOk = ok
         if (ok) {
-            root.checkoutStatus = qsTr("Vente envoyée avec succès")
+            root.checkoutStatus = root.lastBackendStatus.length > 0
+                    ? root.lastBackendStatus
+                    : qsTr("Vente enregistrée localement")
             clearCart()
         } else {
             root.checkoutStatus = root.lastBackendStatus.length > 0
@@ -366,7 +359,7 @@ Page {
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
                 visible: root.syncKey.length === 0
-                text: qsTr("Renseignez l'adresse et la clé via Connexion.")
+                text: qsTr("La vente sera enregistrée localement puis synchronisée après Connexion.")
                 color: "#b45309"
             }
 
@@ -375,8 +368,6 @@ Page {
                 Layout.fillWidth: true
                 Layout.preferredHeight: 56
                 enabled: cartModel.count > 0
-                         && root.serverAddress.length > 0
-                         && root.syncKey.length > 0
                 onClicked: root.checkout()
             }
         }

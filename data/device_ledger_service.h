@@ -51,7 +51,12 @@ public:
     // carried on the wire so a second device applies the same figure. It joins
     // the total exactly as SaleService does (lines + adjustment) and is stored
     // on the sale / customer transaction.
-    DeviceOpResult recordSale(const QVector<core::SaleItem>& items, int cashSessionId,
+    //
+    // cashSessionId = 0 means this device has no local drawer of its own (the
+    // Android order phone): the sale, its lines, stock movement and outbox row
+    // are still committed together, but no local cash_movement is written. The
+    // receiving PC books the money into whichever session it has open.
+    DeviceOpResult recordSale(const QVector<core::SaleItem>& items, int cashSessionId = 0,
                               long long adjustmentCents = 0);
     DeviceOpResult recordCustomerDebt(int customerId, const QVector<core::SaleItem>& items,
                                       long long adjustmentCents = 0);
