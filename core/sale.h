@@ -8,7 +8,14 @@ namespace app::core {
 
 struct Sale {
     int id = 0;
+    // The business time of the sale: what the receipt and the day reports use.
     QDateTime createdAt;
+    // Which path wrote this row: "pos" for a sale made here, "sync" for one
+    // replayed from another device.
+    QString source = QStringLiteral("pos");
+    // When this row was written to this database, as ISO text. Empty means the
+    // repository stamps the insert time; createdAt stays the business time.
+    QString recordedAt;
     long long totalCents = 0;
     // What the cashier changed by hand on the whole invoice: a surcharge or a
     // discount, already signed. Kept beside the total rather than folded into it,

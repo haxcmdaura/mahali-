@@ -111,6 +111,7 @@ private slots:
     void stockInvariantIsDerived();
     void stock_movement_reference_roundtrip();
     void saleInsertAndItems();
+    void sale_and_transaction_carry_source_and_recorded_at();
     void customerTransactionAndItems();
     void sale_with_adjustment();
     void customer_debt_with_adjustment();
@@ -1376,6 +1377,64 @@ void DataLayerTest::saleInsertAndItems()
     QCOMPARE(foundSale->totalCents, 10000LL);
 }
 
+// createdAt is the business time, recorded_at is when this database wrote the
+// row, and source says which path wrote it. A synced row must keep both times
+// exactly as the sender stated them instead of collapsing them into one.
+void DataLayerTest::sale_and_transaction_carry_source_and_recorded_at()
+{
+    data::Database db(m_dir.filePath(QStringLiteral("time-source.sqlite")));
+    const QDateTime businessTime(QDate(2026, 3, 4), QTime(5, 6, 7, 80));
+    const QString recordedAt = QStringLiteral("2026-03-05T08:09:10.123");
+
+    core::Sale sale;
+    sale.createdAt = businessTime;
+    sale.recordedAt = recordedAt;
+    sale.source = QStringLiteral("sync");
+    sale.totalCents = 1234;
+    sale.deviceId = QStringLiteral("phone-1");
+    const int saleId = data::SaleRepository(db).insert(sale);
+    QVERIFY(saleId > 0);
+
+    const auto storedSale = data::SaleRepository(db).findById(saleId);
+    QVERIFY(storedSale.has_value());
+    QCOMPARE(storedSale->source, QStringLiteral("sync"));
+    QCOMPARE(storedSale->createdAt, businessTime);
+    QCOMPARE(storedSale->recordedAt, recordedAt);
+
+    // A caller that states neither still gets the safe pair: local source and a
+    // recorded_at stamped by the repository at insert time.
+    core::Sale localSale;
+    localSale.totalCents = 99;
+    localSale.deviceId = QStringLiteral("till");
+    const int localId = data::SaleRepository(db).insert(localSale);
+    QVERIFY(localId > 0);
+    const auto storedLocal = data::SaleRepository(db).findById(localId);
+    QVERIFY(storedLocal.has_value());
+    QCOMPARE(storedLocal->source, QStringLiteral("pos"));
+    QVERIFY(!storedLocal->recordedAt.isEmpty());
+
+    core::Customer customer;
+    customer.name = QStringLiteral("زبون");
+    const int customerId = data::CustomerRepository(db).save(customer);
+    QVERIFY(customerId > 0);
+
+    core::CustomerTransaction transaction;
+    transaction.customerId = customerId;
+    transaction.amountCents = 5000;
+    transaction.createdAt = businessTime;
+    transaction.recordedAt = recordedAt;
+    transaction.source = QStringLiteral("sync");
+    const int txId = data::CustomerTransactionRepository(db).insert(transaction);
+    QVERIFY(txId > 0);
+
+    const auto storedTransaction =
+        data::CustomerTransactionRepository(db).findById(txId);
+    QVERIFY(storedTransaction.has_value());
+    QCOMPARE(storedTransaction->source, QStringLiteral("sync"));
+    QCOMPARE(storedTransaction->createdAt, businessTime);
+    QCOMPARE(storedTransaction->recordedAt, recordedAt);
+}
+
 void DataLayerTest::customerTransactionAndItems()
 {
     data::CustomerRepository customerRepo(*m_db);
@@ -1857,7 +1916,7 @@ void DataLayerTest::product_packages_migration_adds_columns_to_a_legacy_ledger()
         // assertion true whatever the stamp was and stop it testing anything. The
         // figure moves with every new migration, which is the whole point: a bump
         // that forgot to actually stamp this database would leave it one short.
-        QCOMPARE(data::readSchemaVersion(migratedDb), 20);
+        QCOMPARE(data::readSchemaVersion(migratedDb), 21);
         migratedDb.close();
     }
     QSqlDatabase::removeDatabase(connectionName);
@@ -1926,7 +1985,7 @@ void DataLayerTest::migration_14_backfills_pieces_per_package_from_package_size(
 
         // Pinned to the literal for the same reason as the package migration test:
         // it must move with each new migration, or it stops testing the stamp.
-        QCOMPARE(data::readSchemaVersion(legacyDb), 20);
+        QCOMPARE(data::readSchemaVersion(legacyDb), 21);
 
         // A second run changes nothing. The first run moved row 1's new column off
         // the default, so the guard's WHERE clause no longer matches it, and the two
@@ -1943,7 +2002,7 @@ void DataLayerTest::migration_14_backfills_pieces_per_package_from_package_size(
         }
         QVERIFY(!again.next());
         // Still stamped after the second, idempotent run.
-        QCOMPARE(data::readSchemaVersion(legacyDb), 20);
+        QCOMPARE(data::readSchemaVersion(legacyDb), 21);
 
         legacyDb.close();
     }
@@ -2022,7 +2081,7 @@ void DataLayerTest::weight_products_migration_drops_the_package_fields()
 
         // Pinned to the literal for the same reason as the other migration tests:
         // it must move with each new migration, or it stops testing the stamp.
-        QCOMPARE(data::readSchemaVersion(legacyDb), 20);
+        QCOMPARE(data::readSchemaVersion(legacyDb), 21);
 
         // A second run changes nothing. Row 1 no longer matches the guard because
         // its values are already the defaults, and the rows it does not match were
@@ -2038,7 +2097,7 @@ void DataLayerTest::weight_products_migration_drops_the_package_fields()
         QCOMPARE(again.value(1).toString(), QString());
         QCOMPARE(again.value(2).toInt(), 1);
         QCOMPARE(again.value(3).toInt(), 0);
-        QCOMPARE(data::readSchemaVersion(legacyDb), 20);
+        QCOMPARE(data::readSchemaVersion(legacyDb), 21);
 
         legacyDb.close();
     }

@@ -33,6 +33,8 @@ core::Sale saleFromQuery(const QSqlQuery& query)
     if (const std::optional<long long> customerId = toLongLong(query.value(9))) {
         sale.customerId = static_cast<int>(*customerId);
     }
+    sale.source = query.value(10).toString();
+    sale.recordedAt = query.value(11).toString();
     return sale;
 }
 
@@ -43,7 +45,7 @@ core::Sale saleFromQuery(const QSqlQuery& query)
 // customer. It stays NULL for a walk-in cash sale.
 const char* kSaleColumns =
     "id, created_at, total_cents, device_id, oversold, reversed_sale_id, occasion_id, adjustment_cents, "
-    "receipt_number, customer_id";
+    "receipt_number, customer_id, source, recorded_at";
 
 } // namespace
 
@@ -106,8 +108,8 @@ int SaleRepository::insert(const core::Sale& sale)
 {
     QSqlQuery query(m_db.handle());
     query.prepare(
-        QStringLiteral("INSERT INTO sales (created_at, total_cents, device_id, oversold, reversed_sale_id, occasion_id, adjustment_cents, receipt_number) "
-                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
+        QStringLiteral("INSERT INTO sales (created_at, total_cents, device_id, oversold, reversed_sale_id, occasion_id, adjustment_cents, receipt_number, source, recorded_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
     query.addBindValue(toIso(sale.createdAt.isValid() ? sale.createdAt : QDateTime::currentDateTime()));
     query.addBindValue(sale.totalCents);
     query.addBindValue(sale.deviceId);
@@ -130,6 +132,10 @@ int SaleRepository::insert(const core::Sale& sale)
     } else {
         query.addBindValue(sale.receiptNumber);
     }
+    query.addBindValue(sale.source.isEmpty() ? QStringLiteral("pos") : sale.source);
+    // An empty recorded_at means the caller did not have one: stamping it here
+    // is what keeps every row with a time this database accepted it.
+    query.addBindValue(sale.recordedAt.isEmpty() ? nowIso() : sale.recordedAt);
     if (!query.exec()) {
         m_db.recordError(query.lastError(), QStringLiteral("SaleRepository::insert"));
         return 0;

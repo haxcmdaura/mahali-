@@ -14,7 +14,14 @@ struct CustomerTransaction {
     // a round figure that no line item explains. amount_cents is the sum of the
     // transaction's items plus this.
     long long adjustmentCents = 0;
+    // The business time of the credit sale, kept apart from recordedAt.
     QDateTime createdAt;
+    // Which path wrote this row: "pos" for a sale made here, "sync" for one
+    // replayed from another device.
+    QString source = QStringLiteral("pos");
+    // When this row was written to this database, as ISO text. Empty means the
+    // repository stamps the insert time.
+    QString recordedAt;
     int reversedTransactionId = 0;
     // A-YYYY-NNNN as printed on the customer's paper. Null until minted, and
     // never set on a reversal row — a reversal is not a new customer

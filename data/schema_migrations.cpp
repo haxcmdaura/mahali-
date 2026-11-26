@@ -886,6 +886,58 @@ void migrateServiceInvoices(const QSqlDatabase& db)
         QStringLiteral("create service_invoices table"));
 }
 
+// 21 — time and source integrity
+//
+// createdAt is the business time a sale happened; it is not necessarily when
+// this database accepted the row. A synced sale can arrive later, and an audit
+// needs both. source says which path wrote the row. Existing rows were all
+// written by the local till, so they read as 'pos'; their recorded_at is the
+// migration time because no earlier writer kept one. New rows get the insert
+// time from the repository, which is why the column default is empty rather
+// than a non-constant CURRENT_TIMESTAMP (SQLite forbids one in ADD COLUMN).
+void migrateTimeAndSourceIntegrity(const QSqlDatabase& db)
+{
+    const QStringList salesColumns = tableColumns(db, QStringLiteral("sales"));
+    if (!salesColumns.isEmpty()) {
+        if (!salesColumns.contains(QStringLiteral("source"))) {
+            run(db,
+                QStringLiteral("ALTER TABLE sales ADD COLUMN source TEXT NOT NULL DEFAULT 'pos'"),
+                QStringLiteral("add sales.source"));
+        }
+        if (!salesColumns.contains(QStringLiteral("recorded_at"))) {
+            run(db,
+                QStringLiteral("ALTER TABLE sales ADD COLUMN recorded_at TEXT NOT NULL DEFAULT ''"),
+                QStringLiteral("add sales.recorded_at"));
+        }
+        run(db,
+            QStringLiteral("UPDATE sales SET recorded_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+                           "WHERE recorded_at IS NULL OR recorded_at = ''"),
+            QStringLiteral("backfill sales.recorded_at"));
+    }
+
+    const QStringList transactionColumns =
+        tableColumns(db, QStringLiteral("customer_transactions"));
+    if (!transactionColumns.isEmpty()) {
+        if (!transactionColumns.contains(QStringLiteral("source"))) {
+            run(db,
+                QStringLiteral("ALTER TABLE customer_transactions "
+                               "ADD COLUMN source TEXT NOT NULL DEFAULT 'pos'"),
+                QStringLiteral("add customer_transactions.source"));
+        }
+        if (!transactionColumns.contains(QStringLiteral("recorded_at"))) {
+            run(db,
+                QStringLiteral("ALTER TABLE customer_transactions "
+                               "ADD COLUMN recorded_at TEXT NOT NULL DEFAULT ''"),
+                QStringLiteral("add customer_transactions.recorded_at"));
+        }
+        run(db,
+            QStringLiteral("UPDATE customer_transactions "
+                           "SET recorded_at = strftime('%Y-%m-%dT%H:%M:%f', 'now') "
+                           "WHERE recorded_at IS NULL OR recorded_at = ''"),
+            QStringLiteral("backfill customer_transactions.recorded_at"));
+    }
+}
+
 void migrateOccasionOffers(const QSqlDatabase& db)
 {
     const QStringList occasions = tableColumns(db, QStringLiteral("occasions"));
@@ -981,6 +1033,7 @@ const Migration kMigrations[] = {
     {18, "product quick items", migrateProductQuickItem},
     {19, "product last restocked at", migrateProductLastRestockedAt},
     {20, "service invoices", migrateServiceInvoices},
+    {21, "time and source integrity", migrateTimeAndSourceIntegrity},
 };
 
 } // namespace

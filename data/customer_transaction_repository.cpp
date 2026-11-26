@@ -24,6 +24,8 @@ core::CustomerTransaction txFromQuery(const QSqlQuery& query)
     tx.createdAt = fromIso(query.value(3).toString()).value_or(QDateTime());
     tx.reversedTransactionId = query.value(4).toInt();
     tx.receiptNumber = query.value(6).toString();
+    tx.source = query.value(7).toString();
+    tx.recordedAt = query.value(8).toString();
     return tx;
 }
 
@@ -31,7 +33,8 @@ core::CustomerTransaction txFromQuery(const QSqlQuery& query)
 // was added to the table after the rest of it, and every query in this file reads
 // by position. receipt_number follows it for the same reason.
 const char* kTxColumns =
-    "id, customer_id, amount_cents, created_at, reversed_transaction_id, adjustment_cents, receipt_number";
+    "id, customer_id, amount_cents, created_at, reversed_transaction_id, adjustment_cents, receipt_number, "
+    "source, recorded_at";
 
 } // namespace
 
@@ -88,8 +91,8 @@ int CustomerTransactionRepository::insert(const core::CustomerTransaction& trans
 {
     QSqlQuery query(m_db.handle());
     query.prepare(
-        QStringLiteral("INSERT INTO customer_transactions (customer_id, amount_cents, created_at, reversed_transaction_id, adjustment_cents, receipt_number) "
-                       "VALUES (?, ?, ?, ?, ?, ?)"));
+        QStringLiteral("INSERT INTO customer_transactions (customer_id, amount_cents, created_at, reversed_transaction_id, adjustment_cents, receipt_number, source, recorded_at) "
+                       "VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
     query.addBindValue(transaction.customerId);
     query.addBindValue(transaction.amountCents);
     query.addBindValue(toIso(transaction.createdAt.isValid() ? transaction.createdAt : QDateTime::currentDateTime()));
@@ -104,6 +107,8 @@ int CustomerTransactionRepository::insert(const core::CustomerTransaction& trans
     } else {
         query.addBindValue(transaction.receiptNumber);
     }
+    query.addBindValue(transaction.source.isEmpty() ? QStringLiteral("pos") : transaction.source);
+    query.addBindValue(transaction.recordedAt.isEmpty() ? nowIso() : transaction.recordedAt);
     if (!query.exec()) {
         m_db.recordError(query.lastError(), QStringLiteral("CustomerTransactionRepository::insert"));
         return 0;

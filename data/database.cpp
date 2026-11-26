@@ -615,7 +615,12 @@ void Database::createSchema()
             // attached to a registered customer so the receipt can carry the name.
             // Credit sales do not use this column: they live in
             // customer_transactions, which already owns the customer link.
-            "customer_id INTEGER);"),
+            "customer_id INTEGER,"
+            // Which writer produced the row, and when this database accepted it.
+            // created_at above remains the business time, so a synced sale keeps
+            // the till's clock rather than the clock of the PC that received it.
+            "source TEXT NOT NULL DEFAULT 'pos',"
+            "recorded_at TEXT NOT NULL DEFAULT '');"),
 
         QStringLiteral(
             "CREATE TABLE IF NOT EXISTS occasions ("
@@ -683,7 +688,11 @@ void Database::createSchema()
             // A-YYYY-NNNN on paper; NULL until migration 15 backfills it or a
             // fresh credit sale mints one. TEXT because the device prefix is part
             // of it.
-            "receipt_number TEXT);"),
+            "receipt_number TEXT,"
+            // Same meaning as on sales: source is the writer, created_at is the
+            // business time, recorded_at is when this database took the row.
+            "source TEXT NOT NULL DEFAULT 'pos',"
+            "recorded_at TEXT NOT NULL DEFAULT '');"),
 
         QStringLiteral(
             "CREATE TABLE IF NOT EXISTS customer_transaction_items ("
