@@ -135,6 +135,14 @@ Page {
         recalculateCart()
     }
 
+    function removeItem(index) {
+        if (index < 0 || index >= cartModel.count)
+            return
+        root.checkoutStatus = ""
+        cartModel.remove(index)
+        recalculateCart()
+    }
+
     function clearCart() {
         cartModel.clear()
         recalculateCart()
@@ -371,6 +379,16 @@ Page {
                             implicitWidth: 48
                             implicitHeight: 48
                             visible: model.unitKind !== "weight"
+                            Material.background: "#e0e0e0"
+                            Material.foreground: "#000000"
+                            contentItem: Text {
+                                text: parent.text
+                                font.pixelSize: 22
+                                font.bold: true
+                                color: "#000000"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
                             onClicked: root.changeQuantity(index, -1)
                         }
 
@@ -386,7 +404,25 @@ Page {
                             implicitWidth: 48
                             implicitHeight: 48
                             visible: model.unitKind !== "weight"
+                            Material.background: "#e0e0e0"
+                            Material.foreground: "#000000"
+                            contentItem: Text {
+                                text: parent.text
+                                font.pixelSize: 22
+                                font.bold: true
+                                color: "#000000"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
                             onClicked: root.changeQuantity(index, 1)
+                        }
+
+                        Button {
+                            text: "×"
+                            implicitWidth: 44
+                            implicitHeight: 44
+                            flat: true
+                            onClicked: root.removeItem(index)
                         }
                     }
                 }

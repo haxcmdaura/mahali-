@@ -388,6 +388,16 @@ Page {
                             implicitWidth: 44
                             implicitHeight: 44
                             visible: model.unitKind !== "weight"
+                            Material.background: "#e0e0e0"
+                            Material.foreground: "#000000"
+                            contentItem: Text {
+                                text: parent.text
+                                font.pixelSize: 22
+                                font.bold: true
+                                color: "#000000"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
                             onClicked: root.changeQuantity(index, -1)
                         }
 
@@ -403,6 +413,16 @@ Page {
                             implicitWidth: 44
                             implicitHeight: 44
                             visible: model.unitKind !== "weight"
+                            Material.background: "#e0e0e0"
+                            Material.foreground: "#000000"
+                            contentItem: Text {
+                                text: parent.text
+                                font.pixelSize: 22
+                                font.bold: true
+                                color: "#000000"
+                                horizontalAlignment: Text.AlignHCenter
+                                verticalAlignment: Text.AlignVCenter
+                            }
                             onClicked: root.changeQuantity(index, 1)
                         }
 

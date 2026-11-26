@@ -136,8 +136,14 @@ DeviceOpResult DeviceLedgerService::recordSale(const QVector<core::SaleItem>& it
     }
 
     QString resolveError;
-    const QVector<core::SaleItem> resolved = resolveSaleItems(m_products, items, /*allowOversold=*/false,
-                                                              &resolveError);
+    // A queued phone sale has no local cash session (id 0): it does not own the
+    // authoritative shelf count, so it may oversell and the PC resolves it on
+    // sync via the oversold flag. A local till with its own session keeps the
+    // existing stock refusal.
+    const bool queuedPhoneSale = cashSessionId == 0;
+    const QVector<core::SaleItem> resolved =
+        resolveSaleItems(m_products, items, /*allowOversold=*/queuedPhoneSale,
+                         &resolveError);
     if (resolved.isEmpty()) {
         m_db.rollback();
         result.error = resolveError;
@@ -174,7 +180,9 @@ DeviceOpResult DeviceLedgerService::recordSale(const QVector<core::SaleItem>& it
     sale.totalCents = total;
     sale.adjustmentCents = adjustmentCents;
     sale.deviceId = m_deviceId;
-    sale.oversold = false;
+    // Every queued phone sale is flagged for the PC to reconcile against its
+    // own authoritative stock when the operation syncs.
+    sale.oversold = queuedPhoneSale;
     // Stamped with whatever occasion is running, exactly as the server-side sale
     // service stamps it. A device that skipped this wrote sales that belonged to
     // no event at all, and the occasion report then showed a shortfall that was

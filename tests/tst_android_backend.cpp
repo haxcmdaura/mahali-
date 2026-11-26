@@ -125,6 +125,8 @@ private slots:
     void weight_sale_persists_correct_fields();
     void mixed_cart_piece_and_weight_totals_correct();
     void weight_sale_rejected_if_product_not_weighted();
+    void sale_allowed_when_local_stock_is_zero();
+    void sale_allowed_when_local_stock_insufficient();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -677,6 +679,52 @@ void AndroidBackendTest::weight_sale_rejected_if_product_not_weighted()
     QCOMPARE(data::SyncOutboxRepository(phoneDb).countPending(), 0);
     QVERIFY2(backend.lastError().contains(QStringLiteral("not sold by weight")),
              qPrintable(backend.lastError()));
+}
+
+void AndroidBackendTest::sale_allowed_when_local_stock_is_zero()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("ZERO-1"), 0);
+    QVERIFY(productId > 0);
+
+    AndroidBackend backend(phoneDb);
+    const bool ok = backend.sendSale(oneItem(productId), 1.0,
+                                     QStringLiteral("http://127.0.0.1:1"),
+                                     QStringLiteral("key"));
+    QVERIFY2(ok, qPrintable(backend.lastError()));
+
+    const auto sales = data::SaleRepository(phoneDb).findAll();
+    QCOMPARE(sales.size(), std::size_t(1));
+    QCOMPARE(sales.front().oversold, true);
+    QCOMPARE(data::ProductRepository(phoneDb).findById(productId)->quantity, -1LL);
+}
+
+void AndroidBackendTest::sale_allowed_when_local_stock_insufficient()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("LOW-1"), 1);
+    QVERIFY(productId > 0);
+
+    QVariantMap item = oneItem(productId).front().toMap();
+    item.insert(QStringLiteral("quantity"), 5);
+    item.insert(QStringLiteral("piecesConsumed"), 5);
+
+    AndroidBackend backend(phoneDb);
+    const bool ok = backend.sendSale(QVariantList{item}, 5.0,
+                                     QStringLiteral("http://127.0.0.1:1"),
+                                     QStringLiteral("key"));
+    QVERIFY2(ok, qPrintable(backend.lastError()));
+
+    const auto sales = data::SaleRepository(phoneDb).findAll();
+    QCOMPARE(sales.size(), std::size_t(1));
+    QCOMPARE(sales.front().oversold, true);
+    QCOMPARE(data::ProductRepository(phoneDb).findById(productId)->quantity, -4LL);
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)
