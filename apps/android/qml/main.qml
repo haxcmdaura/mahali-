@@ -30,9 +30,7 @@ ApplicationWindow {
             title: qsTr("Occasions")
         }
 
-        PlaceholderPage {
-            title: qsTr("Réglages")
-        }
+        SettingsPage {}
     }
 
     footer: TabBar {

@@ -39,6 +39,8 @@ constexpr int kMaxProducts = 200;
 
 const QString kServerUrlSetting = QStringLiteral("android_server_url");
 const QString kSyncKeySetting = QStringLiteral("android_sync_key");
+const QString kDeviceNameSetting = QStringLiteral("android_device_name");
+const QString kDefaultDeviceName = QStringLiteral("Android");
 
 QString normalizedBase(QString base)
 {
@@ -78,6 +80,10 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     , m_db(db)
 {
     loadStoredConnection();
+    // Mint (or read back) the stable id this device syncs under. Doing it here,
+    // not at first sale, means the Réglages page has something to show before
+    // the first sale and the id cannot drift between launches.
+    m_deviceId = app::data::DeviceIdentity::ensure(m_db);
     refreshPendingCount();
 
     // A drained queue is always safe to retry: the server's applied_ops journal
@@ -135,30 +141,53 @@ void AndroidBackend::refreshPendingCount()
     emit pendingCountChanged();
 }
 
-void AndroidBackend::rememberConnection(const QString& serverUrl, const QString& key)
+void AndroidBackend::setServerUrl(const QString& serverUrl)
 {
     const QString base = normalizedBase(serverUrl);
-    if (!base.isEmpty()) {
-        m_serverUrl = base;
+    if (m_serverUrl == base) {
+        return;
     }
-    if (!key.isEmpty()) {
-        m_syncKey = key;
-    }
+    m_serverUrl = base;
+    app::data::SettingRepository(m_db).set(kServerUrlSetting, m_serverUrl);
+    emit connectionChanged();
+}
 
-    app::data::SettingRepository settings(m_db);
-    if (!m_serverUrl.isEmpty()) {
-        settings.set(kServerUrlSetting, m_serverUrl);
+void AndroidBackend::setSyncKey(const QString& syncKey)
+{
+    if (m_syncKey == syncKey) {
+        return;
     }
-    if (!m_syncKey.isEmpty()) {
-        settings.set(kSyncKeySetting, m_syncKey);
+    m_syncKey = syncKey;
+    app::data::SettingRepository(m_db).set(kSyncKeySetting, m_syncKey);
+    emit connectionChanged();
+}
+
+void AndroidBackend::setDeviceName(const QString& deviceName)
+{
+    const QString trimmed = deviceName.trimmed();
+    const QString value = trimmed.isEmpty() ? kDefaultDeviceName : trimmed;
+    if (m_deviceName == value) {
+        return;
     }
+    m_deviceName = value;
+    app::data::SettingRepository(m_db).set(kDeviceNameSetting, m_deviceName);
+    emit connectionChanged();
 }
 
 void AndroidBackend::loadStoredConnection()
 {
     app::data::SettingRepository settings(m_db);
-    m_serverUrl = settings.value(kServerUrlSetting).value_or(QString());
+    m_serverUrl = normalizedBase(settings.value(kServerUrlSetting).value_or(QString()));
     m_syncKey = settings.value(kSyncKeySetting).value_or(QString());
+    m_deviceName = settings.value(kDeviceNameSetting).value_or(kDefaultDeviceName);
+    if (m_deviceName.trimmed().isEmpty()) {
+        m_deviceName = kDefaultDeviceName;
+    }
+}
+
+QString AndroidBackend::appVersion() const
+{
+    return QStringLiteral(MAHALI_VERSION);
 }
 
 void AndroidBackend::scheduleFlush()
@@ -269,14 +298,71 @@ void AndroidBackend::refresh()
     emit productsChanged();
 }
 
-void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
+void AndroidBackend::testConnection()
+{
+    if (m_connectionTesting) {
+        return;
+    }
+
+    const QString base = normalizedBase(m_serverUrl);
+    const QUrl url(base + QStringLiteral("/api/health"));
+
+    auto finish = [this](bool ok, const QString& message) {
+        m_connectionTesting = false;
+        emit connectionTestingChanged();
+        m_lastConnectionTest = message;
+        emit lastConnectionTestChanged();
+        emit connectionTested(ok, message);
+    };
+
+    if (base.isEmpty() || !url.isValid() || url.scheme().isEmpty() || url.host().isEmpty()) {
+        finish(false, QStringLiteral("عنوان الخادم غير صالح"));
+        return;
+    }
+
+    m_connectionTesting = true;
+    emit connectionTestingChanged();
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    QNetworkRequest request(url);
+    QNetworkReply* reply = manager->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, manager, finish]() {
+        reply->deleteLater();
+        manager->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            finish(false, reply->errorString());
+            return;
+        }
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status != 200) {
+            finish(false, QStringLiteral("HTTP %1").arg(status));
+            return;
+        }
+        finish(true, QStringLiteral("متصل ✓"));
+    });
+}
+
+void AndroidBackend::syncNow()
+{
+    flushOutbox();
+    syncProducts();
+}
+
+void AndroidBackend::syncProducts()
 {
     setLastError(QString());
-    rememberConnection(serverUrl, key);
+    const QString base = normalizedBase(m_serverUrl);
+    if (base.isEmpty() || m_syncKey.isEmpty()) {
+        setLastError(QStringLiteral("connection not configured"));
+        emit syncStatusChanged(QStringLiteral("Sync failed: connection not configured"));
+        return;
+    }
+
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
-    QUrl url(serverUrl + QStringLiteral("/api/products"));
+    QUrl url(base + QStringLiteral("/api/products"));
     QNetworkRequest request(url);
-    request.setRawHeader("X-Mahali-Key", key.toUtf8());
+    request.setRawHeader("X-Mahali-Key", m_syncKey.toUtf8());
 
     QNetworkReply* reply = manager->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, manager]() {
@@ -368,8 +454,7 @@ void AndroidBackend::syncProducts(const QString& serverUrl, const QString& key)
     });
 }
 
-bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount,
-                              const QString& serverUrl, const QString& syncKey)
+bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount)
 {
     setLastError(QString());
     if (items.isEmpty()) {
@@ -414,7 +499,6 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount,
         return false;
     }
 
-    rememberConnection(serverUrl, syncKey);
     refreshPendingCount();
     emit syncStatusChanged(QStringLiteral("Sale saved locally (#%1)").arg(saved.entityId));
     scheduleFlush();

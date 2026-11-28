@@ -10,13 +10,6 @@ import QtQuick.Layouts
 Page {
     id: root
 
-    // Server pairing. The two text fields in the Connexion dialog write these,
-    // and checkout reads them, so a sale always uses the address/key the owner
-    // entered.
-    property string serverAddress: "192.168.1.100"
-    property string syncKey: ""
-    readonly property string serverUrl: "http://" + serverAddress + ":8080"
-
     // Cart summary, kept as plain properties because ListModel.get() is not a
     // notifiable binding source for a running total.
     property int cartEntries: 0
@@ -167,8 +160,7 @@ Page {
         }
 
         root.lastBackendStatus = ""
-        var ok = backend.sendSale(payload, root.cartTotalCents / 100.0,
-                                  root.serverUrl, root.syncKey)
+        var ok = backend.sendSale(payload, root.cartTotalCents / 100.0)
         root.checkoutOk = ok
         if (ok) {
             root.checkoutStatus = root.lastBackendStatus.length > 0
@@ -190,12 +182,6 @@ Page {
             Layout.fillWidth: true
             Layout.minimumHeight: 48
             placeholderText: qsTr("Code-barres ou nom…")
-        }
-
-        Button {
-            text: qsTr("Connexion")
-            implicitHeight: 48
-            onClicked: syncDialog.open()
         }
     }
 
@@ -450,14 +436,6 @@ Page {
                 color: root.checkoutOk ? "#15803d" : "#b91c1c"
             }
 
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                visible: root.syncKey.length === 0
-                text: qsTr("La vente sera enregistrée localement puis synchronisée après Connexion.")
-                color: "#b45309"
-            }
-
             Button {
                 text: qsTr("Payer")
                 Layout.fillWidth: true
@@ -589,66 +567,10 @@ Page {
         }
     }
 
-    Dialog {
-        id: syncDialog
-        parent: Overlay.overlay
-        x: Math.round((parent.width - width) / 2)
-        y: Math.round((parent.height - height) / 2)
-        width: Math.min(parent.width - 32, 420)
-        modal: true
-        focus: true
-        standardButtons: Dialog.Cancel
-        title: qsTr("Connexion au PC")
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 12
-
-            TextField {
-                id: serverIpField
-                Layout.fillWidth: true
-                Layout.minimumHeight: 48
-                placeholderText: qsTr("Adresse IP du serveur")
-                text: root.serverAddress
-                onTextChanged: root.serverAddress = text
-            }
-
-            TextField {
-                id: serverKeyField
-                Layout.fillWidth: true
-                Layout.minimumHeight: 48
-                placeholderText: qsTr("Clé de synchronisation")
-                echoMode: TextInput.Password
-                text: root.syncKey
-                onTextChanged: root.syncKey = text
-            }
-
-            Label {
-                id: syncStatusLabel
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: ""
-            }
-
-            Button {
-                text: qsTr("Synchroniser les produits")
-                Layout.fillWidth: true
-                implicitHeight: 48
-                onClicked: {
-                    backend.syncProducts(root.serverUrl, root.syncKey)
-                    syncStatusLabel.text = qsTr("Synchronisation en cours...")
-                }
-            }
-        }
-    }
-
     Connections {
         target: backend
         function onSyncStatusChanged(status) {
             root.lastBackendStatus = status
-            syncStatusLabel.text = backend.lastError.length > 0
-                ? qsTr("Sync failed: ") + backend.lastError
-                : status
         }
     }
 }

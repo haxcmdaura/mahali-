@@ -95,6 +95,15 @@ void flush(AndroidBackend& backend)
     QMetaObject::invokeMethod(&backend, "flushOutbox", Qt::DirectConnection);
 }
 
+// The backend now reads the PC address and key from its own stored settings,
+// so a test pairs first and then calls the argument-free sync/sale methods.
+void connectToServer(AndroidBackend& backend, const QString& url,
+                     const QString& key = QStringLiteral("key"))
+{
+    backend.setServerUrl(url);
+    backend.setSyncKey(key);
+}
+
 quint16 freePort()
 {
     QTcpServer probe;
@@ -127,6 +136,10 @@ private slots:
     void weight_sale_rejected_if_product_not_weighted();
     void sale_allowed_when_local_stock_is_zero();
     void sale_allowed_when_local_stock_insufficient();
+    void settings_persist_across_restarts();
+    void send_sale_uses_stored_connection();
+    void appVersion_returns_non_empty();
+    void device_id_is_stable();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -169,8 +182,8 @@ void AndroidBackendTest::sync_products_without_barcode_reaches_the_phone()
     AndroidBackend backend(phoneDb);
 
     QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
-    backend.syncProducts(QStringLiteral("http://127.0.0.1:%1").arg(port),
-                         QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    backend.syncProducts();
     QVERIFY(statusSpy.wait(5000));
     QVERIFY(statusSpy.count() >= 1);
     const QString status = statusSpy.takeFirst().at(0).toString();
@@ -225,8 +238,8 @@ void AndroidBackendTest::sync_products_carries_quick_item_fields()
     AndroidBackend backend(phoneDb);
 
     QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
-    backend.syncProducts(QStringLiteral("http://127.0.0.1:%1").arg(port),
-                         QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    backend.syncProducts();
     QVERIFY(statusSpy.wait(5000));
     QVERIFY(statusSpy.count() >= 1);
     const QString status = statusSpy.takeFirst().at(0).toString();
@@ -311,8 +324,8 @@ void AndroidBackendTest::sync_products_tolerates_null_and_missing_fields()
     AndroidBackend backend(phoneDb);
 
     QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
-    backend.syncProducts(QStringLiteral("http://127.0.0.1:%1").arg(port),
-                         QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    backend.syncProducts();
     QVERIFY(statusSpy.wait(5000));
     QVERIFY(statusSpy.count() >= 1);
     const QString status = statusSpy.takeFirst().at(0).toString();
@@ -390,8 +403,8 @@ void AndroidBackendTest::sync_failure_reports_the_sql_error()
     AndroidBackend backend(phoneDb);
 
     QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
-    backend.syncProducts(QStringLiteral("http://127.0.0.1:%1").arg(port),
-                         QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    backend.syncProducts();
     QVERIFY(statusSpy.wait(5000));
     QVERIFY(statusSpy.count() >= 1);
     const QString status = statusSpy.takeFirst().at(0).toString();
@@ -435,9 +448,8 @@ void AndroidBackendTest::send_sale_surfaces_server_error_message()
     QVERIFY(productId > 0);
     AndroidBackend backend(phoneDb);
 
-    const bool ok = backend.sendSale(oneItem(productId), 1.0,
-                                     QStringLiteral("http://127.0.0.1:%1").arg(port),
-                                     QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    const bool ok = backend.sendSale(oneItem(productId), 1.0);
     QVERIFY(ok);
     flush(backend);
 
@@ -459,9 +471,8 @@ void AndroidBackendTest::offline_sale_is_saved_locally_and_queued()
 
     AndroidBackend backend(phoneDb);
     QSignalSpy statusSpy(&backend, &AndroidBackend::syncStatusChanged);
-    const bool ok = backend.sendSale(oneItem(productId), 1.0,
-                                     QStringLiteral("http://127.0.0.1:1"),
-                                     QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:1"));
+    const bool ok = backend.sendSale(oneItem(productId), 1.0);
     QVERIFY(ok);
     QVERIFY(statusSpy.count() >= 1);
     QVERIFY2(statusSpy.last().at(0).toString().contains(QStringLiteral("saved locally")),
@@ -490,9 +501,8 @@ void AndroidBackendTest::pending_sale_survives_backend_restart()
         productId = seedProduct(phoneDb, QStringLiteral("RST-1"), 10);
         QVERIFY(productId > 0);
         AndroidBackend backend(phoneDb);
-        QVERIFY(backend.sendSale(oneItem(productId), 1.0,
-                                 QStringLiteral("http://127.0.0.1:1"),
-                                 QStringLiteral("key")));
+        connectToServer(backend, QStringLiteral("http://127.0.0.1:1"));
+        QVERIFY(backend.sendSale(oneItem(productId), 1.0));
         QCOMPARE(pendingCount(backend), 1);
     }
     {
@@ -516,9 +526,8 @@ void AndroidBackendTest::flush_outbox_syncs_after_server_returns()
     const int productId = seedProduct(phoneDb, QStringLiteral("SYNC-1"), 10);
     QVERIFY(productId > 0);
     AndroidBackend backend(phoneDb);
-    QVERIFY(backend.sendSale(oneItem(productId), 1.0,
-                             QStringLiteral("http://127.0.0.1:%1").arg(port),
-                             QStringLiteral("key")));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    QVERIFY(backend.sendSale(oneItem(productId), 1.0));
     QCOMPARE(pendingCount(backend), 1);
 
     data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
@@ -549,9 +558,8 @@ void AndroidBackendTest::replayed_pending_sale_does_not_duplicate_on_server()
     const int productId = seedProduct(phoneDb, QStringLiteral("ACK-1"), 10);
     QVERIFY(productId > 0);
     AndroidBackend backend(phoneDb);
-    QVERIFY(backend.sendSale(oneItem(productId), 1.0,
-                             QStringLiteral("http://127.0.0.1:%1").arg(port),
-                             QStringLiteral("key")));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    QVERIFY(backend.sendSale(oneItem(productId), 1.0));
     QCOMPARE(pendingCount(backend), 1);
 
     data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
@@ -587,9 +595,9 @@ void AndroidBackendTest::weight_sale_persists_correct_fields()
     QVERIFY(productId > 0);
 
     AndroidBackend backend(phoneDb);
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:1"));
     const bool ok = backend.sendSale(QVariantList{weightItem(productId, 250, 120000)},
-                                     300.0, QStringLiteral("http://127.0.0.1:1"),
-                                     QStringLiteral("key"));
+                                     300.0);
     QVERIFY(ok);
 
     const auto sales = data::SaleRepository(phoneDb).findAll();
@@ -639,9 +647,9 @@ void AndroidBackendTest::mixed_cart_piece_and_weight_totals_correct()
     pieceLine.insert(QStringLiteral("piecesConsumed"), 2);
 
     AndroidBackend backend(phoneDb);
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:1"));
     const bool ok = backend.sendSale(
-        QVariantList{pieceLine, weightItem(weightId, 250, 120000)},
-        310.0, QStringLiteral("http://127.0.0.1:1"), QStringLiteral("key"));
+        QVariantList{pieceLine, weightItem(weightId, 250, 120000)}, 310.0);
     QVERIFY(ok);
 
     const auto sales = data::SaleRepository(phoneDb).findAll();
@@ -667,9 +675,9 @@ void AndroidBackendTest::weight_sale_rejected_if_product_not_weighted()
     products.adjustStock(pieceId, 10, QStringLiteral("opening"));
 
     AndroidBackend backend(phoneDb);
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:1"));
     const bool ok = backend.sendSale(
-        QVariantList{weightItem(pieceId, 250, 500)},
-        125.0, QStringLiteral("http://127.0.0.1:1"), QStringLiteral("key"));
+        QVariantList{weightItem(pieceId, 250, 500)}, 125.0);
 
     // The local resolver refuses a weight line for a non-weight product, so
     // nothing is written and no outbox row is queued. The PC applies the same
@@ -691,9 +699,8 @@ void AndroidBackendTest::sale_allowed_when_local_stock_is_zero()
     QVERIFY(productId > 0);
 
     AndroidBackend backend(phoneDb);
-    const bool ok = backend.sendSale(oneItem(productId), 1.0,
-                                     QStringLiteral("http://127.0.0.1:1"),
-                                     QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:1"));
+    const bool ok = backend.sendSale(oneItem(productId), 1.0);
     QVERIFY2(ok, qPrintable(backend.lastError()));
 
     const auto sales = data::SaleRepository(phoneDb).findAll();
@@ -716,15 +723,96 @@ void AndroidBackendTest::sale_allowed_when_local_stock_insufficient()
     item.insert(QStringLiteral("piecesConsumed"), 5);
 
     AndroidBackend backend(phoneDb);
-    const bool ok = backend.sendSale(QVariantList{item}, 5.0,
-                                     QStringLiteral("http://127.0.0.1:1"),
-                                     QStringLiteral("key"));
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:1"));
+    const bool ok = backend.sendSale(QVariantList{item}, 5.0);
     QVERIFY2(ok, qPrintable(backend.lastError()));
 
     const auto sales = data::SaleRepository(phoneDb).findAll();
     QCOMPARE(sales.size(), std::size_t(1));
     QCOMPARE(sales.front().oversold, true);
     QCOMPARE(data::ProductRepository(phoneDb).findById(productId)->quantity, -4LL);
+}
+
+// The settings page has no "save" button: every edit is written through to the
+// settings table. Reopening the same database must read back exactly what was
+// entered, and the URL is normalized (trailing slash dropped) on the way in.
+void AndroidBackendTest::settings_persist_across_restarts()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("phone.sqlite"));
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        AndroidBackend backend(phoneDb);
+        backend.setServerUrl(QStringLiteral("http://test:8080/"));
+        backend.setSyncKey(QStringLiteral("abc"));
+        backend.setDeviceName(QStringLiteral("x"));
+        QCOMPARE(backend.serverUrl(), QStringLiteral("http://test:8080"));
+        QCOMPARE(backend.syncKey(), QStringLiteral("abc"));
+        QCOMPARE(backend.deviceName(), QStringLiteral("x"));
+    }
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        AndroidBackend reopened(phoneDb);
+        QCOMPARE(reopened.serverUrl(), QStringLiteral("http://test:8080"));
+        QCOMPARE(reopened.syncKey(), QStringLiteral("abc"));
+        QCOMPARE(reopened.deviceName(), QStringLiteral("x"));
+    }
+}
+
+// sendSale no longer takes a url/key: it must drain through the connection the
+// settings page stored, which is what this proves by syncing to a live server.
+void AndroidBackendTest::send_sale_uses_stored_connection()
+{
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("STORE-1"), 10);
+    QVERIFY(productId > 0);
+    AndroidBackend backend(phoneDb);
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+
+    QVERIFY(backend.sendSale(oneItem(productId), 1.0));
+    QCOMPARE(pendingCount(backend), 1);
+
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    QCOMPARE(seedProduct(serverDb, QStringLiteral("STORE-1"), 10), productId);
+    QVERIFY(data::CashSessionRepository(serverDb).open(5000) > 0);
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, port));
+
+    flush(backend);
+
+    QCOMPARE(pendingCount(backend), 0);
+    QCOMPARE(data::SaleRepository(serverDb).findAll().size(), std::size_t(1));
+}
+
+void AndroidBackendTest::appVersion_returns_non_empty()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    QVERIFY(!backend.appVersion().isEmpty());
+}
+
+void AndroidBackendTest::device_id_is_stable()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    const QString first = backend.deviceId();
+    const QString second = backend.deviceId();
+    QVERIFY(!first.isEmpty());
+    QCOMPARE(first, second);
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)
