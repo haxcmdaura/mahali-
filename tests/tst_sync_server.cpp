@@ -56,6 +56,9 @@ private slots:
     void syncAppliedSignalEmitted();
     void productsGetRequiresKey();
     void productsGetWithKeyReturnsCatalog();
+    void get_sales_requires_hmac();
+    void get_sales_returns_today_by_default();
+    void get_sales_with_from_to_filters();
     void cleanup();
 
 private:
@@ -869,6 +872,187 @@ void SyncServerTest::productsGetWithKeyReturnsCatalog()
     }
     QVERIFY(found);
     reply->deleteLater();
+}
+
+namespace {
+
+QByteArray salesSignature(const QString& from, const QString& to, const QByteArray& key)
+{
+    return network::SyncProtocol::hmacSha256((from + QLatin1Char('|') + to).toUtf8(), key)
+        .toHex();
+}
+
+QJsonObject fetchSales(QNetworkAccessManager& manager, quint16 port, const QString& query,
+                       const QByteArray& signature, int* httpStatus)
+{
+    QUrl url(QStringLiteral("http://127.0.0.1:%1/api/sales").arg(port));
+    if (!query.isEmpty()) {
+        url.setQuery(query);
+    }
+    QNetworkRequest request(url);
+    if (!signature.isEmpty()) {
+        request.setRawHeader("X-Mahali-Signature", signature);
+    }
+    QNetworkReply* reply = manager.get(request);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    if (httpStatus != nullptr) {
+        *httpStatus = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    }
+    const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+    reply->deleteLater();
+    return doc.object();
+}
+
+} // namespace
+
+void SyncServerTest::get_sales_requires_hmac()
+{
+    QFile::remove(m_dbPath);
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QNetworkAccessManager manager;
+    int status = 0;
+    fetchSales(manager, port, QString(), QByteArray(), &status);
+    QCOMPARE(status, 403);
+}
+
+void SyncServerTest::get_sales_returns_today_by_default()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    core::Sale sale;
+    sale.createdAt = QDateTime::currentDateTime();
+    sale.totalCents = 1500;
+    sale.deviceId = QStringLiteral("device-today");
+    sale.receiptNumber = QStringLiteral("A-2026-0001");
+    const int saleId = data::SaleRepository(db).insert(sale);
+    QVERIFY(saleId > 0);
+
+    core::SaleItem line;
+    line.saleId = saleId;
+    line.productId = m_productId;
+    line.quantity = 3;
+    line.unitPriceCents = 500;
+    line.unitCostCents = 300;
+    line.unitKind = QStringLiteral("piece");
+    line.piecesConsumed = 3;
+    QVERIFY(data::SaleItemRepository(db).insert(line) > 0);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    const QString today = QDate::currentDate().toString(Qt::ISODate);
+    QNetworkAccessManager manager;
+    int status = 0;
+    const QJsonObject payload =
+        fetchSales(manager, port, QString(), salesSignature(today, today, m_key), &status);
+    QCOMPARE(status, 200);
+    QCOMPARE(payload.value(QStringLiteral("from")).toString(), today);
+    QCOMPARE(payload.value(QStringLiteral("to")).toString(), today);
+    QCOMPARE(payload.value(QStringLiteral("total")).toInt(), 1);
+
+    const QJsonArray rows = payload.value(QStringLiteral("sales")).toArray();
+    QCOMPARE(rows.size(), 1);
+    const QJsonObject row = rows.at(0).toObject();
+    QCOMPARE(row.value(QStringLiteral("id")).toInt(), saleId);
+    QCOMPARE(row.value(QStringLiteral("receiptNumber")).toString(),
+             QStringLiteral("A-2026-0001"));
+    QCOMPARE(row.value(QStringLiteral("itemsCount")).toInt(), 1);
+    QCOMPARE(row.value(QStringLiteral("deviceId")).toString(),
+             QStringLiteral("device-today"));
+    QVERIFY(row.value(QStringLiteral("totalCents")).isString());
+    QCOMPARE(row.value(QStringLiteral("totalCents")).toString(), QStringLiteral("1500"));
+}
+
+void SyncServerTest::get_sales_with_from_to_filters()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    data::SaleRepository sales(db);
+    data::SaleItemRepository items(db);
+
+    auto addSale = [&](const QDate& day, long long total, const QString& receipt) -> int {
+        core::Sale sale;
+        sale.createdAt = QDateTime(day, QTime(10, 0, 0));
+        sale.totalCents = total;
+        sale.deviceId = QStringLiteral("device-filter");
+        sale.receiptNumber = receipt;
+        const int id = sales.insert(sale);
+        if (id <= 0) {
+            return 0;
+        }
+        for (int i = 0; i < 2; ++i) {
+            core::SaleItem line;
+            line.saleId = id;
+            line.productId = m_productId;
+            line.quantity = 1;
+            line.unitPriceCents = total / 2;
+            line.unitCostCents = 100;
+            line.unitKind = QStringLiteral("piece");
+            line.piecesConsumed = 1;
+            if (items.insert(line) <= 0) {
+                return 0;
+            }
+        }
+        return id;
+    };
+
+    const int dayOneId = addSale(QDate(2026, 3, 15), 4000, QStringLiteral("A-2026-0301"));
+    QVERIFY(dayOneId > 0);
+    QVERIFY(addSale(QDate(2026, 3, 16), 7000, QStringLiteral("A-2026-0302")) > 0);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QNetworkAccessManager manager;
+    int status = 0;
+
+    // Only the requested day, even though another day is one row away.
+    const QJsonObject dayOne = fetchSales(
+        manager, port, QStringLiteral("from=2026-03-15&to=2026-03-15"),
+        salesSignature(QStringLiteral("2026-03-15"), QStringLiteral("2026-03-15"), m_key),
+        &status);
+    QCOMPARE(status, 200);
+    QCOMPARE(dayOne.value(QStringLiteral("total")).toInt(), 1);
+    const QJsonArray rows = dayOne.value(QStringLiteral("sales")).toArray();
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.at(0).toObject().value(QStringLiteral("id")).toInt(), dayOneId);
+    QCOMPARE(rows.at(0).toObject().value(QStringLiteral("itemsCount")).toInt(), 2);
+
+    // A different day is excluded, and the signature is bound to the window:
+    // the same date pair signed for the wrong day is refused.
+    const QJsonObject dayTwo = fetchSales(
+        manager, port, QStringLiteral("from=2026-03-16&to=2026-03-16"),
+        salesSignature(QStringLiteral("2026-03-16"), QStringLiteral("2026-03-16"), m_key),
+        &status);
+    QCOMPARE(status, 200);
+    QCOMPARE(dayTwo.value(QStringLiteral("total")).toInt(), 1);
+
+    fetchSales(manager, port, QStringLiteral("from=2026-03-16&to=2026-03-16"),
+               salesSignature(QStringLiteral("2026-03-15"), QStringLiteral("2026-03-15"), m_key),
+               &status);
+    QCOMPARE(status, 403);
 }
 
 QTEST_GUILESS_MAIN(SyncServerTest)

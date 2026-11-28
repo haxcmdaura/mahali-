@@ -1,5 +1,6 @@
 #include "android_backend.h"
 
+#include <QDate>
 #include <QDateTime>
 #include <QDebug>
 #include <QJsonArray>
@@ -13,18 +14,25 @@
 #include <QSqlQuery>
 #include <QTimer>
 #include <QUrl>
+#include <QUrlQuery>
 
 #include <cmath>
+#include <map>
+#include <vector>
 
+#include "core/sale.h"
 #include "core/sale_item.h"
 #include "data/database.h"
 #include "data/device_identity.h"
 #include "data/device_ledger_service.h"
 #include "data/product_repository.h"
+#include "data/sale_item_repository.h"
+#include "data/sale_repository.h"
 #include "data/setting_repository.h"
 #include "data/sync_outbox_repository.h"
 #include "network/sync_client.h"
 #include "network/sync_coordinator.h"
+#include "network/sync_protocol.h"
 
 namespace {
 
@@ -85,6 +93,7 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     // the first sale and the id cannot drift between launches.
     m_deviceId = app::data::DeviceIdentity::ensure(m_db);
     refreshPendingCount();
+    refreshLocalSales();
 
     // A drained queue is always safe to retry: the server's applied_ops journal
     // makes the same opId idempotent. Anything that was pending when the app was
@@ -298,6 +307,171 @@ void AndroidBackend::refresh()
     emit productsChanged();
 }
 
+void AndroidBackend::refreshLocalSales()
+{
+    QVariantList rows;
+    std::vector<int> saleIds;
+
+    QSqlQuery query(m_db.handle());
+    query.prepare(QStringLiteral(
+        "SELECT id, created_at, total_cents, receipt_number, device_id "
+        "FROM sales WHERE device_id = ? ORDER BY created_at DESC LIMIT 200"));
+    query.addBindValue(m_deviceId);
+    if (!query.exec()) {
+        setLastError(query.lastError().text());
+        m_localSales = QVariantList();
+        emit localSalesChanged();
+        return;
+    }
+    while (query.next()) {
+        const int id = query.value(0).toInt();
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), id);
+        row.insert(QStringLiteral("createdAt"), query.value(1).toString());
+        row.insert(QStringLiteral("totalCents"),
+                   QVariant::fromValue(query.value(2).toLongLong()));
+        row.insert(QStringLiteral("receiptNumber"), query.value(3).toString());
+        row.insert(QStringLiteral("deviceId"), query.value(4).toString());
+        rows.append(row);
+        saleIds.push_back(id);
+    }
+
+    // One grouped query for the "articles" count, not one per row: a busy day
+    // has hundreds of sales and the list is built before it is shown.
+    const std::map<int, long long> counts =
+        app::data::SaleItemRepository(m_db).findLineCountsBySaleIds(saleIds);
+    for (int i = 0; i < rows.size(); ++i) {
+        QVariantMap row = rows.at(i).toMap();
+        const auto count = counts.find(row.value(QStringLiteral("id")).toInt());
+        row.insert(QStringLiteral("itemsCount"),
+                   count == counts.end() ? 0 : static_cast<int>(count->second));
+        rows[i] = row;
+    }
+
+    m_localSales = rows;
+    emit localSalesChanged();
+}
+
+void AndroidBackend::fetchStoreSales(const QString& fromDate, const QString& toDate)
+{
+    setLastError(QString());
+    if (m_serverUrl.isEmpty() || m_syncKey.isEmpty()) {
+        setLastError(QStringLiteral("connection not configured"));
+        return;
+    }
+    if (m_loadingStoreSales) {
+        return;
+    }
+
+    QDate from = QDate::fromString(fromDate, Qt::ISODate);
+    QDate to = QDate::fromString(toDate, Qt::ISODate);
+    if (!from.isValid()) {
+        from = QDate::currentDate();
+    }
+    if (!to.isValid()) {
+        to = QDate::currentDate();
+    }
+    const QString fromStr = from.toString(Qt::ISODate);
+    const QString toStr = to.toString(Qt::ISODate);
+
+    // The PC authenticates the read with HMAC over the effective day range, so
+    // a captured request cannot be replayed against a different window.
+    const QByteArray signature = app::network::SyncProtocol::hmacSha256(
+        (fromStr + QLatin1Char('|') + toStr).toUtf8(), m_syncKey.toUtf8());
+
+    QUrl url(normalizedBase(m_serverUrl) + QStringLiteral("/api/sales"));
+    QUrlQuery query;
+    query.addQueryItem(QStringLiteral("from"), fromStr);
+    query.addQueryItem(QStringLiteral("to"), toStr);
+    url.setQuery(query);
+
+    m_loadingStoreSales = true;
+    emit loadingStoreSalesChanged();
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    QNetworkRequest request(url);
+    request.setRawHeader("X-Mahali-Signature", signature.toHex());
+    QNetworkReply* reply = manager->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, manager]() {
+        reply->deleteLater();
+        manager->deleteLater();
+
+        m_loadingStoreSales = false;
+        emit loadingStoreSalesChanged();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            setLastError(reply->errorString());
+            return;
+        }
+        const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        if (status != 200) {
+            setLastError(QStringLiteral("HTTP %1").arg(status));
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) {
+            setLastError(QStringLiteral("invalid response"));
+            return;
+        }
+
+        const QJsonArray arr = doc.object().value(QStringLiteral("sales")).toArray();
+        QVariantList rows;
+        for (const QJsonValue& value : arr) {
+            const QJsonObject obj = value.toObject();
+            QVariantMap row;
+            row.insert(QStringLiteral("id"), obj.value(QStringLiteral("id")).toInt());
+            row.insert(QStringLiteral("createdAt"),
+                       obj.value(QStringLiteral("createdAt")).toString());
+            row.insert(QStringLiteral("totalCents"),
+                       QVariant::fromValue(obj.value(QStringLiteral("totalCents"))
+                                               .toVariant()
+                                               .toLongLong()));
+            row.insert(QStringLiteral("receiptNumber"),
+                       obj.value(QStringLiteral("receiptNumber")).toString());
+            row.insert(QStringLiteral("itemsCount"),
+                       obj.value(QStringLiteral("itemsCount")).toInt());
+            row.insert(QStringLiteral("deviceId"),
+                       obj.value(QStringLiteral("deviceId")).toString());
+            rows.append(row);
+        }
+        m_storeSales = rows;
+        emit storeSalesChanged();
+    });
+}
+
+QVariantList AndroidBackend::saleItems(int saleId) const
+{
+    QVariantList rows;
+    const std::vector<app::core::SaleItem> items =
+        app::data::SaleItemRepository(m_db).findBySaleId(saleId);
+    app::data::ProductRepository products(m_db);
+    for (const app::core::SaleItem& item : items) {
+        QString name = QStringLiteral("#%1").arg(item.productId);
+        if (const auto product = products.findById(item.productId)) {
+            name = product->name;
+        }
+
+        long long lineTotal = 0;
+        if (item.unitKind == QStringLiteral("weight")) {
+            lineTotal = static_cast<long long>(
+                std::floor(static_cast<double>(item.unitPriceCents) * item.quantity / 1000.0));
+        } else {
+            lineTotal = item.unitPriceCents * item.quantity;
+        }
+
+        QVariantMap row;
+        row.insert(QStringLiteral("productId"), item.productId);
+        row.insert(QStringLiteral("name"), name);
+        row.insert(QStringLiteral("quantity"), QVariant::fromValue(item.quantity));
+        row.insert(QStringLiteral("unitPriceCents"), QVariant::fromValue(item.unitPriceCents));
+        row.insert(QStringLiteral("unitKind"), item.unitKind);
+        row.insert(QStringLiteral("piecesConsumed"), QVariant::fromValue(item.piecesConsumed));
+        row.insert(QStringLiteral("lineTotalCents"), QVariant::fromValue(lineTotal));
+        rows.append(row);
+    }
+    return rows;
+}
+
 void AndroidBackend::testConnection()
 {
     if (m_connectionTesting) {
@@ -500,6 +674,9 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount)
     }
 
     refreshPendingCount();
+    // The invoices tab shows "my sales" from this list, so a sale made here
+    // appears there without waiting for a network round trip.
+    refreshLocalSales();
     emit syncStatusChanged(QStringLiteral("Sale saved locally (#%1)").arg(saved.entityId));
     scheduleFlush();
     return true;

@@ -1,5 +1,6 @@
 #include <QtTest/QtTest>
 
+#include <QDate>
 #include <QHostAddress>
 #include <QHttpServer>
 #include <QHttpServerResponder>
@@ -140,6 +141,11 @@ private slots:
     void send_sale_uses_stored_connection();
     void appVersion_returns_non_empty();
     void device_id_is_stable();
+    void local_sales_returns_device_only();
+    void local_sales_persists_across_restart();
+    void fetch_store_sales_requires_connection();
+    void fetch_store_sales_loads_from_server();
+    void sale_items_returns_empty_for_foreign_sale();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -813,6 +819,127 @@ void AndroidBackendTest::device_id_is_stable()
     const QString second = backend.deviceId();
     QVERIFY(!first.isEmpty());
     QCOMPARE(first, second);
+}
+
+// "مبيعاتي" is this phone's own sales only. A sale that arrived through sync
+// belongs to another device and must not appear in that tab.
+void AndroidBackendTest::local_sales_returns_device_only()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("LOCAL-1"), 10);
+    QVERIFY(productId > 0);
+
+    AndroidBackend backend(phoneDb);
+    QVERIFY(backend.sendSale(oneItem(productId), 1.0));
+
+    core::Sale foreign;
+    foreign.createdAt = QDateTime::currentDateTime();
+    foreign.totalCents = 999;
+    foreign.deviceId = QStringLiteral("other-device");
+    foreign.receiptNumber = QStringLiteral("X-0001");
+    QVERIFY(data::SaleRepository(phoneDb).insert(foreign) > 0);
+
+    backend.refreshLocalSales();
+    const QVariantList rows = backend.localSales();
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.front().toMap().value(QStringLiteral("deviceId")).toString(),
+             backend.deviceId());
+}
+
+void AndroidBackendTest::local_sales_persists_across_restart()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("phone.sqlite"));
+
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        const int productId = seedProduct(phoneDb, QStringLiteral("KEEP-1"), 10);
+        QVERIFY(productId > 0);
+        AndroidBackend backend(phoneDb);
+        QVERIFY(backend.sendSale(oneItem(productId), 1.0));
+        QCOMPARE(backend.localSales().size(), 1);
+    }
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        AndroidBackend reopened(phoneDb);
+        reopened.refreshLocalSales();
+        QCOMPARE(reopened.localSales().size(), 1);
+    }
+}
+
+void AndroidBackendTest::fetch_store_sales_requires_connection()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+
+    backend.fetchStoreSales(QStringLiteral("2026-01-01"), QStringLiteral("2026-01-01"));
+    QVERIFY(backend.storeSales().isEmpty());
+    QVERIFY(!backend.loadingStoreSales());
+    QVERIFY2(backend.lastError().contains(QStringLiteral("connection")),
+             qPrintable(backend.lastError()));
+}
+
+// Proves the phone builds the same HMAC window the PC verifies, and maps the
+// string amounts back to cents: the one place the two sides could silently
+// disagree.
+void AndroidBackendTest::fetch_store_sales_loads_from_server()
+{
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    core::Sale sale;
+    sale.createdAt = QDateTime::currentDateTime();
+    sale.totalCents = 2500;
+    sale.deviceId = QStringLiteral("pc-device");
+    sale.receiptNumber = QStringLiteral("A-2026-0042");
+    const int saleId = data::SaleRepository(serverDb).insert(sale);
+    QVERIFY(saleId > 0);
+
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, port));
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+
+    QSignalSpy spy(&backend, &AndroidBackend::storeSalesChanged);
+    const QString today = QDate::currentDate().toString(Qt::ISODate);
+    backend.fetchStoreSales(today, today);
+    QVERIFY(spy.wait(5000));
+    QCOMPARE(backend.storeSales().size(), 1);
+
+    const QVariantMap row = backend.storeSales().front().toMap();
+    QCOMPARE(row.value(QStringLiteral("id")).toInt(), saleId);
+    QCOMPARE(row.value(QStringLiteral("receiptNumber")).toString(),
+             QStringLiteral("A-2026-0042"));
+    QCOMPARE(row.value(QStringLiteral("totalCents")).toLongLong(), 2500LL);
+    QCOMPARE(row.value(QStringLiteral("deviceId")).toString(),
+             QStringLiteral("pc-device"));
+}
+
+void AndroidBackendTest::sale_items_returns_empty_for_foreign_sale()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+
+    // A header that exists on the PC but whose lines never reached this phone:
+    // empty means "lines unavailable", which the dialog explains.
+    QVERIFY(backend.saleItems(424242).isEmpty());
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)

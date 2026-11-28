@@ -22,9 +22,7 @@ ApplicationWindow {
 
         ProductListPage {}
 
-        PlaceholderPage {
-            title: qsTr("Factures")
-        }
+        InvoicesPage {}
 
         PlaceholderPage {
             title: qsTr("Occasions")

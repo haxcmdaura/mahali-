@@ -95,6 +95,39 @@ std::map<int, long long> SaleItemRepository::findQuantitiesBySaleIds(
     return quantities;
 }
 
+std::map<int, long long> SaleItemRepository::findLineCountsBySaleIds(
+    const std::vector<int>& saleIds) const
+{
+    std::map<int, long long> counts;
+    if (saleIds.empty()) {
+        return counts;
+    }
+
+    QString placeholders;
+    placeholders.reserve(static_cast<int>(saleIds.size()) * 2 - 1);
+    placeholders += QStringLiteral("?");
+    for (std::size_t i = 1; i < saleIds.size(); ++i) {
+        placeholders += QStringLiteral(",?");
+    }
+
+    QSqlQuery query(m_db.handle());
+    query.prepare(QStringLiteral("SELECT sale_id, COUNT(*) FROM sale_items "
+                                 "WHERE sale_id IN (%1) GROUP BY sale_id")
+                      .arg(placeholders));
+    for (const int saleId : saleIds) {
+        query.addBindValue(saleId);
+    }
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(),
+                         QStringLiteral("SaleItemRepository::findLineCountsBySaleIds"));
+        return counts;
+    }
+    while (query.next()) {
+        counts.emplace(query.value(0).toInt(), query.value(1).toLongLong());
+    }
+    return counts;
+}
+
 int SaleItemRepository::insert(const core::SaleItem& item)
 {
     QSqlQuery query(m_db.handle());

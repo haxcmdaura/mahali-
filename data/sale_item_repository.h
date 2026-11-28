@@ -23,6 +23,12 @@ public:
     // caller can tell "no items recorded" from "no items left".
     std::map<int, long long> findQuantitiesBySaleIds(const std::vector<int>& saleIds) const;
 
+    // Number of lines per sale, in one query. The invoices list shows an
+    // "articles" count: that is how many lines the customer's receipt held, not
+    // how many grams or pieces those lines add up to, so summing quantity would
+    // turn a 250 g weight line into "250 articles".
+    std::map<int, long long> findLineCountsBySaleIds(const std::vector<int>& saleIds) const;
+
     int insert(const core::SaleItem& item);
 
 private:

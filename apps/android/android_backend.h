@@ -25,6 +25,9 @@ class AndroidBackend : public QObject
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
     Q_PROPERTY(bool connectionTesting READ connectionTesting NOTIFY connectionTestingChanged)
     Q_PROPERTY(QString lastConnectionTest READ lastConnectionTest NOTIFY lastConnectionTestChanged)
+    Q_PROPERTY(QVariantList localSales READ localSales NOTIFY localSalesChanged)
+    Q_PROPERTY(QVariantList storeSales READ storeSales NOTIFY storeSalesChanged)
+    Q_PROPERTY(bool loadingStoreSales READ loadingStoreSales NOTIFY loadingStoreSalesChanged)
 
 public:
     explicit AndroidBackend(app::data::Database& db, QObject* parent = nullptr);
@@ -42,6 +45,10 @@ public:
     bool connectionTesting() const { return m_connectionTesting; }
     QString lastConnectionTest() const { return m_lastConnectionTest; }
 
+    QVariantList localSales() const { return m_localSales; }
+    QVariantList storeSales() const { return m_storeSales; }
+    bool loadingStoreSales() const { return m_loadingStoreSales; }
+
     // Each setter writes the value through to the settings table immediately,
     // so it survives a restart without a separate "save" step.
     void setServerUrl(const QString& serverUrl);
@@ -58,6 +65,21 @@ public:
     // Flush queued sales, then pull the product catalog, both using the stored
     // connection.
     Q_INVOKABLE void syncNow();
+
+    // Rebuilds the "my sales" list from this phone's own sales rows. No network:
+    // the invoices tab has to work on a dead LAN, which is the whole point of
+    // saving sales locally first.
+    Q_INVOKABLE void refreshLocalSales();
+
+    // Pulls the whole shop's sales for [fromDate, toDate] (inclusive ISO dates)
+    // from the PC into storeSales. Needs the stored connection; leaves storeSales
+    // as it was when offline and reports through lastError.
+    Q_INVOKABLE void fetchStoreSales(const QString& fromDate, const QString& toDate);
+
+    // The lines of a sale, read from the local sale_items table. For a sale made
+    // on another device those lines only exist here if the phone already has
+    // them; an empty list means "header only", not "nothing was sold".
+    Q_INVOKABLE QVariantList saleItems(int saleId) const;
 
     // Records the sale locally and in the outbox in one transaction, then
     // returns immediately. The network flush is deferred, so this returns true
@@ -81,6 +103,9 @@ signals:
     void connectionTestingChanged();
     void lastConnectionTestChanged();
     void connectionTested(bool ok, const QString& message);
+    void localSalesChanged();
+    void storeSalesChanged();
+    void loadingStoreSalesChanged();
 
 private:
     void setLastError(const QString& error);
@@ -97,7 +122,10 @@ private:
     QString m_deviceId;
     QString m_deviceName;
     QString m_lastConnectionTest;
+    QVariantList m_localSales;
+    QVariantList m_storeSales;
     int m_pendingCount = 0;
+    bool m_loadingStoreSales = false;
     bool m_syncing = false;
     bool m_connectionTesting = false;
     bool m_flushScheduled = false;
