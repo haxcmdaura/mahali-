@@ -79,7 +79,7 @@ private:
 
     int mintAndEnqueue(core::SyncOpType type, int entityId, long long totalCents,
                        const QVector<core::SaleItem>& resolved, const QString& note, QString* error,
-                       long long adjustmentCents = 0);
+                       long long adjustmentCents = 0, int occasionId = 0);
 
     Database& m_db;
     QString m_deviceId;

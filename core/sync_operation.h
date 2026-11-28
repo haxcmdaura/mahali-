@@ -28,6 +28,11 @@ struct SyncOperation {
     // Applied on top of the sum of the item lines, the same way a locally
     // recorded sale carries it; zero for every operation before this field.
     long long adjustmentCents = 0;
+    // The occasion this sale belongs to, as the sending device chose it. Zero
+    // means "no occasion". A negative value is a phone-staged occasion the PC
+    // has not seen yet; it is carried faithfully rather than re-derived from
+    // this PC's own calendar.
+    int occasionId = 0;
     QDateTime occurredAt;
     QString note = QStringLiteral("");
     QString deviceId = QStringLiteral("");

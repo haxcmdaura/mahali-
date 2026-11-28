@@ -4,6 +4,7 @@
 #include <QJsonDocument>
 #include <QJsonValue>
 
+#include <climits>
 #include <cmath>
 
 namespace app::core {
@@ -34,6 +35,10 @@ QByteArray SyncOpCodec::serialize(const SyncOperation& op)
     // keeps syncing with an old one. adjustmentCents and piecesConsumed are
     // 64-bit integers, so they use the same string form as amountCents.
     json[QStringLiteral("adjustmentCents")] = QString::number(op.adjustmentCents);
+    // The sale's total is amountCents above (already on the wire). The occasion
+    // is new: always written, zero meaning none, so the processor can require
+    // the key instead of guessing.
+    json[QStringLiteral("occasionId")] = op.occasionId;
     json[QStringLiteral("occurredAt")] = op.occurredAt.toUTC().toString(Qt::ISODateWithMs);
     json[QStringLiteral("note")] = op.note;
     json[QStringLiteral("deviceId")] = op.deviceId;
@@ -139,6 +144,21 @@ std::optional<SyncOperation> SyncOpCodec::deserialize(const QJsonObject& json, Q
         && !readExactInteger(json.value(QStringLiteral("adjustmentCents")),
                              QStringLiteral("adjustmentCents"), &op.adjustmentCents, error)) {
         return std::nullopt;
+    }
+
+    // Optional here so an outbox row written before this field still loads; the
+    // processor separately requires it on an incoming sale.
+    if (json.contains(QStringLiteral("occasionId"))) {
+        long long occasionId = 0;
+        if (!readExactInteger(json.value(QStringLiteral("occasionId")),
+                              QStringLiteral("occasionId"), &occasionId, error)) {
+            return std::nullopt;
+        }
+        if (occasionId < INT_MIN || occasionId > INT_MAX) {
+            setError(error, QStringLiteral("occasionId is out of range: %1").arg(occasionId));
+            return std::nullopt;
+        }
+        op.occasionId = static_cast<int>(occasionId);
     }
 
     op.occurredAt =

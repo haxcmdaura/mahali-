@@ -67,6 +67,9 @@ private slots:
     void occasionsSyncRequiresHmac();
     void occasionsSyncInsertsAndMapsNegativeIds();
     void occasionsSyncUpdatesModeAndDeletes();
+    void pc_trusts_phone_total_and_occasion();
+    void pc_resolves_offers_for_local_sales();
+    void phone_sale_rolls_back_on_invalid_payload();
     void cleanup();
 
 private:
@@ -197,6 +200,7 @@ QJsonObject SyncServerTest::saleOp(int opId, const QByteArray& deviceId, int pro
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
     op.insert(QStringLiteral("amountCents"), QJsonValue(static_cast<double>(quantity * unitPriceCents)));
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("note"), QStringLiteral("sale"));
     op.insert(QStringLiteral("deviceId"), QString::fromUtf8(deviceId));
@@ -224,8 +228,12 @@ QJsonObject SyncServerTest::saleOpWithUnit(int opId, const QByteArray& deviceId,
     op.insert(QStringLiteral("opId"), opId);
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
-    op.insert(QStringLiteral("amountCents"), QString::number(quantity * unitPriceCents + adjustmentCents));
+    const long long lineTotal = unitKind == QStringLiteral("weight")
+                                    ? (quantity * unitPriceCents) / 1000
+                                    : quantity * unitPriceCents;
+    op.insert(QStringLiteral("amountCents"), QString::number(lineTotal + adjustmentCents));
     op.insert(QStringLiteral("adjustmentCents"), QString::number(adjustmentCents));
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("note"), QStringLiteral("sale"));
     op.insert(QStringLiteral("deviceId"), QString::fromUtf8(deviceId));
@@ -246,6 +254,7 @@ QJsonObject SyncServerTest::debtOp(int opId, int customerId, const QByteArray& d
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::CustomerDebt));
     op.insert(QStringLiteral("entityId"), customerId);
     op.insert(QStringLiteral("amountCents"), QJsonValue(static_cast<double>(quantity * unitPriceCents)));
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("note"), QStringLiteral("debt"));
     op.insert(QStringLiteral("deviceId"), QString::fromUtf8(deviceId));
@@ -1325,6 +1334,128 @@ void SyncServerTest::occasionsSyncUpdatesModeAndDeletes()
              keepId);
     QVERIFY(data::OccasionRepository(db).findById(keepId).has_value());
     QVERIFY(!data::OccasionRepository(db).findById(deleteId).has_value());
+}
+
+// The PC must keep the phone's already-discounted price and total, and stamp the
+// phone's occasion, even though the PC has its own 20% offer for that product.
+void SyncServerTest::pc_trusts_phone_total_and_occasion()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+
+    core::Occasion occasion;
+    occasion.name = QStringLiteral("عرض الحاسوب");
+    occasion.startsAt = QDate::currentDate().toString(Qt::ISODate);
+    occasion.endsAt = QDate::currentDate().toString(Qt::ISODate);
+    occasion.active = true;
+    occasion.createdAt = QDateTime::currentDateTime().toString(Qt::ISODate);
+    const int occasionId = data::OccasionRepository(db).insert(occasion);
+    QVERIFY(occasionId > 0);
+
+    core::OccasionOffer offer;
+    offer.occasionId = occasionId;
+    offer.productId = m_productId;
+    offer.discountPercent = 20;
+    QVERIFY(data::OccasionOfferRepository(db).insert(offer) > 0);
+
+    // The phone sold at 9600 (20% off 12000). If the PC re-priced it, it would
+    // apply the 20% again and write 7680.
+    QJsonObject op = saleOp(501, m_deviceId, m_productId, 1, 9600);
+    op.insert(QStringLiteral("occasionId"), occasionId);
+
+    network::SyncProcessor processor(db);
+    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    QVERIFY2(result.errors.isEmpty(),
+             result.errors.isEmpty() ? "" : qPrintable(result.errors.front().message));
+    QCOMPARE(result.applied.size(), 1);
+
+    const auto sales = data::SaleRepository(db).findAll();
+    QCOMPARE(sales.size(), std::size_t(1));
+    QCOMPARE(sales.front().totalCents, 9600LL);
+    QCOMPARE(sales.front().occasionId.value_or(0), occasionId);
+
+    const auto lines = data::SaleItemRepository(db).findBySaleId(sales.front().id);
+    QCOMPARE(lines.size(), std::size_t(1));
+    QCOMPARE(lines.front().unitPriceCents, 9600LL);
+}
+
+// A sale recorded on the PC itself still re-prices from the local occasion and
+// offers: trustRemotePrices is false by default.
+void SyncServerTest::pc_resolves_offers_for_local_sales()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+
+    core::Occasion occasion;
+    occasion.name = QStringLiteral("عرض محلي");
+    occasion.startsAt = QDate::currentDate().toString(Qt::ISODate);
+    occasion.endsAt = QDate::currentDate().toString(Qt::ISODate);
+    occasion.active = true;
+    occasion.createdAt = QDateTime::currentDateTime().toString(Qt::ISODate);
+    const int occasionId = data::OccasionRepository(db).insert(occasion);
+    QVERIFY(occasionId > 0);
+
+    core::OccasionOffer offer;
+    offer.occasionId = occasionId;
+    offer.productId = m_productId;
+    offer.discountPercent = 20;
+    QVERIFY(data::OccasionOfferRepository(db).insert(offer) > 0);
+
+    data::OccasionRepository occasions(db);
+    data::SettingRepository settings(db);
+    data::OccasionService service(db, occasions, settings);
+    QVERIFY(service.activate(occasionId));
+
+    core::SaleItem item;
+    item.productId = m_productId;
+    item.quantity = 1;
+    item.unitPriceCents = 12000;
+    item.unitKind = QStringLiteral("piece");
+    item.piecesConsumed = 1;
+
+    data::SaleService sales(db);
+    const data::SaleRecordResult result =
+        sales.recordSale({item}, m_openSessionId, QStringLiteral("pc-local"), false);
+    QVERIFY2(result.ok, qPrintable(result.error));
+    QCOMPARE(result.totalCents, 9600LL);
+
+    const auto rows = data::SaleRepository(db).findAll();
+    QCOMPARE(rows.size(), std::size_t(1));
+    QCOMPARE(rows.front().totalCents, 9600LL);
+    QCOMPARE(rows.front().occasionId.value_or(0), occasionId);
+}
+
+void SyncServerTest::phone_sale_rolls_back_on_invalid_payload()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncProcessor processor(db);
+
+    {
+        QJsonObject op = saleOp(601, m_deviceId, m_productId, 1, 12000);
+        op.remove(QStringLiteral("amountCents"));
+        const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+        QCOMPARE(result.errors.size(), 1);
+        QVERIFY2(result.errors.front().message.contains(QStringLiteral("amountCents")),
+                 qPrintable(result.errors.front().message));
+        QCOMPARE(data::SaleRepository(db).findAll().size(), std::size_t(0));
+    }
+
+    {
+        QJsonObject op = saleOp(602, m_deviceId, m_productId, 1, 12000);
+        op.remove(QStringLiteral("occasionId"));
+        const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+        QCOMPARE(result.errors.size(), 1);
+        QVERIFY2(result.errors.front().message.contains(QStringLiteral("occasionId")),
+                 qPrintable(result.errors.front().message));
+        QCOMPARE(data::SaleRepository(db).findAll().size(), std::size_t(0));
+    }
 }
 
 QTEST_GUILESS_MAIN(SyncServerTest)

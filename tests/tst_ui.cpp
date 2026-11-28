@@ -418,7 +418,9 @@ void UiTest::serverAppliesOverLoopback()
     core::SyncItem item;
     item.productId = productId;
     item.quantity = 2;
-    item.unitPriceCents = 0; // resolved from product.salePriceCents
+    item.unitPriceCents = 10000;
+    op.amountCents = 20000;
+    op.occasionId = 0;
     op.items = { item };
 
     QUrl endpoint;
@@ -515,7 +517,9 @@ void UiTest::sync_applied_refreshes_sales_page()
     core::SyncItem item;
     item.productId = productId;
     item.quantity = 1;
-    item.unitPriceCents = 0; // resolved from product.salePriceCents
+    item.unitPriceCents = 10000;
+    op.amountCents = 10000;
+    op.occasionId = 0;
     op.items = { item };
 
     QUrl endpoint;

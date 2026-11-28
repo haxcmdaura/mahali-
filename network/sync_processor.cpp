@@ -6,6 +6,8 @@
 #include <QSqlError>
 #include <QSqlQuery>
 
+#include <climits>
+
 #include "cash_session_repository.h"
 #include "sync_protocol.h"
 #include "core/sync_operation_codec.h"
@@ -334,6 +336,39 @@ SyncAppliedOp SyncProcessor::applySale(const QJsonObject& json, int cashSessionI
         return applied;
     }
 
+    // The phone's own total and occasion are required now, not optional. A sale
+    // without them cannot be applied safely: guessing the total would re-price
+    // it, and guessing the occasion would attribute it to this PC's calendar.
+    long long trustedTotalCents = 0;
+    QString totalReason;
+    if (!json.contains(QStringLiteral("amountCents"))
+        || !app::core::SyncOpCodec::readExactInteger(
+            json.value(QStringLiteral("amountCents")),
+            QStringLiteral("amountCents (total) of sale"), &trustedTotalCents, &totalReason)) {
+        *error = totalReason.isEmpty()
+                     ? QStringLiteral("sale rejected: amountCents (total) is required")
+                     : QStringLiteral("sale rejected: %1").arg(totalReason);
+        return applied;
+    }
+
+    long long occasionIdValue = 0;
+    QString occasionReason;
+    if (!json.contains(QStringLiteral("occasionId"))) {
+        *error = QStringLiteral("sale rejected: occasionId is required");
+        return applied;
+    }
+    if (!app::core::SyncOpCodec::readExactInteger(json.value(QStringLiteral("occasionId")),
+                                                  QStringLiteral("occasionId of sale"),
+                                                  &occasionIdValue, &occasionReason)) {
+        *error = QStringLiteral("sale rejected: %1").arg(occasionReason);
+        return applied;
+    }
+    if (occasionIdValue < INT_MIN || occasionIdValue > INT_MAX) {
+        *error = QStringLiteral("sale rejected: occasionId is out of range");
+        return applied;
+    }
+    const int trustedOccasionId = static_cast<int>(occasionIdValue);
+
     QVector<app::core::SaleItem> items;
     for (int index = 0; index < itemsJson.size(); ++index) {
         const QJsonValue value = itemsJson.at(index);
@@ -385,7 +420,8 @@ SyncAppliedOp SyncProcessor::applySale(const QJsonObject& json, int cashSessionI
     token.deviceId = deviceId;
     const app::data::SaleRecordResult result = m_sales.recordSale(
         items, cashSessionId, deviceId, /*allowOversold=*/false, &token, adjustmentCents, {},
-        occurredAt.toString(Qt::ISODateWithMs));
+        occurredAt.toString(Qt::ISODateWithMs), /*source=*/{},
+        /*trustRemotePrices=*/true, trustedTotalCents, trustedOccasionId);
     if (!result.ok) {
         *error = QStringLiteral("sale rejected: %1").arg(result.error);
         return applied;

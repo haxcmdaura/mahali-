@@ -1570,6 +1570,7 @@ void DataLayerTest::sync_sale_preserves_business_time_and_marks_source()
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
     op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"), t1);
     op.insert(QStringLiteral("deviceId"), QStringLiteral("phone-adversarial"));
     op.insert(QStringLiteral("items"), QJsonArray{item});
@@ -3645,6 +3646,7 @@ void DataLayerTest::sync_sale_without_session_creates_auto_session()
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
     op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("deviceId"), QStringLiteral("auto-device"));
     op.insert(QStringLiteral("items"), QJsonArray{item});
@@ -3692,6 +3694,7 @@ void DataLayerTest::auto_session_opened_at_matches_local_format()
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
     op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"),
               QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("deviceId"), QStringLiteral("format-device"));
@@ -3742,6 +3745,7 @@ void DataLayerTest::auto_session_opened_at_within_business_day()
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
     op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"),
               QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("deviceId"), QStringLiteral("format-device"));
@@ -3812,6 +3816,7 @@ void DataLayerTest::sync_sale_uses_existing_session_when_present()
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
     op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("deviceId"), QStringLiteral("auto-device"));
     op.insert(QStringLiteral("items"), QJsonArray{item});
@@ -3846,6 +3851,7 @@ void DataLayerTest::sync_sale_rolls_back_auto_session_on_apply_failure()
     op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Sale));
     op.insert(QStringLiteral("entityId"), 0);
     op.insert(QStringLiteral("amountCents"), 100);
+    op.insert(QStringLiteral("occasionId"), 0);
     op.insert(QStringLiteral("occurredAt"), QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
     op.insert(QStringLiteral("deviceId"), QStringLiteral("auto-device"));
     op.insert(QStringLiteral("items"), QJsonArray{item});

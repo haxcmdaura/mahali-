@@ -61,7 +61,7 @@ bool DeviceLedgerService::rejectWithoutIdentity(DeviceOpResult* result) const
 
 int DeviceLedgerService::mintAndEnqueue(core::SyncOpType type, int entityId, long long totalCents,
                                         const QVector<core::SaleItem>& resolved, const QString& note,
-                                        QString* error, long long adjustmentCents)
+                                        QString* error, long long adjustmentCents, int occasionId)
 {
     const int opId = m_syncSequence.nextOpId();
     if (opId == 0) {
@@ -77,6 +77,7 @@ int DeviceLedgerService::mintAndEnqueue(core::SyncOpType type, int entityId, lon
     op.entityId = entityId;
     op.amountCents = totalCents;
     op.adjustmentCents = adjustmentCents;
+    op.occasionId = occasionId;
     op.occurredAt = QDateTime::currentDateTime();
     op.note = note;
     op.deviceId = m_deviceId;
@@ -246,7 +247,7 @@ DeviceOpResult DeviceLedgerService::recordSale(const QVector<core::SaleItem>& it
 
     QString error;
     const int opId = mintAndEnqueue(core::SyncOpType::Sale, saleId, total, resolved, QStringLiteral(""),
-                                    &error, adjustmentCents);
+                                    &error, adjustmentCents, occasion ? occasion->id : 0);
     if (opId == 0) {
         m_db.rollback();
         result.error = error;

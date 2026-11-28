@@ -76,10 +76,18 @@ public:
     // "now". source overrides the provenance the service would infer: empty means
     // 'sync' when an apply token is present and 'pos' otherwise, while a late POS
     // entry passes 'manual_late'. recordedAt is always this machine's clock.
+    // trustRemotePrices is set only for a sale that arrived from a phone that
+    // already applied its own occasion's offers. In that mode the PC does not
+    // look at its own occasion or offers at all: it keeps the payload's line
+    // prices, stamps trustedOccasionId, and accepts trustedTotalCents after
+    // checking that the figure really is the sum of those lines plus the
+    // adjustment. Local PC sales leave the flag false and keep re-pricing.
     SaleRecordResult recordSale(const QVector<core::SaleItem>& items, int cashSessionId, const QString& deviceId,
                                 bool allowOversold, const core::SyncApplyToken* applyToken = nullptr,
                                 long long adjustmentCents = 0, const QVector<PriceOverride>& overrides = {},
-                                const QString& actualOccurredAt = {}, const QString& source = {});
+                                const QString& actualOccurredAt = {}, const QString& source = {},
+                                bool trustRemotePrices = false, long long trustedTotalCents = 0,
+                                int trustedOccasionId = 0);
 
     SaleRecordResult recordCustomerDebt(int customerId, const QVector<core::SaleItem>& items,
                                         const QString& deviceId, bool allowOversold,

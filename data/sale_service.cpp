@@ -297,7 +297,10 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
                                          long long adjustmentCents,
                                          const QVector<PriceOverride>& overrides,
                                          const QString& actualOccurredAt,
-                                         const QString& source)
+                                         const QString& source,
+                                         bool trustRemotePrices,
+                                         long long trustedTotalCents,
+                                         int trustedOccasionId)
 {
     SaleRecordResult result;
     if (items.isEmpty()) {
@@ -323,14 +326,39 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
         return result;
     }
 
-    const std::optional<core::Occasion> occasion = m_occasionService.current();
+    // A trusted remote sale already applied its own occasion/offers on the phone.
+    // Looking at this PC's calendar here would both re-price the lines and stamp
+    // the wrong event, so in that mode neither the occasion nor the offer table
+    // is consulted.
+    std::optional<core::Occasion> occasion;
+    if (!trustRemotePrices) {
+        occasion = m_occasionService.current();
+    }
+
     QString error;
-    const QVector<core::SaleItem> resolved =
-        resolveSaleItems(m_products, items, allowOversold, &error, &m_occasionOffers, occasion);
+    QVector<core::SaleItem> resolved =
+        resolveSaleItems(m_products, items, allowOversold, &error,
+                         trustRemotePrices ? nullptr : &m_occasionOffers, occasion);
     if (resolved.isEmpty()) {
         m_db.rollback();
         result.error = error;
         return result;
+    }
+
+    // resolveSaleItems still normalises the unit/kind and derives cost, pieces
+    // and stock from the central product, but in trust mode it must not have
+    // replaced a price. Put the payload's price back, including a legitimate
+    // zero for a 100% offer, which the resolver treats as "not sent".
+    if (trustRemotePrices && resolved.size() == items.size()) {
+        for (int index = 0; index < resolved.size(); ++index) {
+            resolved[index].unitPriceCents = items[index].unitPriceCents;
+            // Keep the phone's exact shelf consumption when it sent one: it
+            // already folded in any bonus pieces an offer granted, which a
+            // re-derivation from quantity alone would silently drop.
+            if (items[index].piecesConsumed > 0) {
+                resolved[index].piecesConsumed = items[index].piecesConsumed;
+            }
+        }
     }
 
     const std::optional<long long> totalOpt = totalCentsFor(resolved);
@@ -350,6 +378,17 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
         return result;
     }
 
+    if (trustRemotePrices && *totalOpt + adjustmentCents != trustedTotalCents) {
+        // The phone's total must still equal the sum of the phone's own lines,
+        // or the row would break the total == lines + adjustment invariant every
+        // report and reversal depends on.
+        m_db.rollback();
+        result.error = QStringLiteral("sale rejected: total %1 does not match its lines (%2)")
+                           .arg(trustedTotalCents)
+                           .arg(*totalOpt + adjustmentCents);
+        return result;
+    }
+
     const std::optional<long long> cogsOpt = cogsCentsFor(resolved);
     if (!cogsOpt.has_value()) {
         m_db.rollback();
@@ -357,7 +396,8 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
         return result;
     }
 
-    const long long total = *totalOpt + adjustmentCents;
+    const long long total = trustRemotePrices ? trustedTotalCents
+                                              : *totalOpt + adjustmentCents;
     const long long cogs = *cogsOpt;
 
     core::Sale sale;
@@ -368,11 +408,14 @@ SaleRecordResult SaleService::recordSale(const QVector<core::SaleItem>& items, i
     sale.adjustmentCents = adjustmentCents;
     sale.deviceId = deviceId;
     sale.oversold = allowOversold;
-    // Stamped with whatever occasion is running at the moment of the sale, so the
-    // reports can split a day's takings by event. Read after the transaction
-    // opens: the setting is a single row, and reading it here keeps the sale and
-    // the occasion it was attributed to inside one snapshot.
-    if (occasion) {
+    // A local sale is stamped with whatever occasion is running here. A trusted
+    // remote sale carries the occasion the phone actually sold under, including
+    // an as-yet-unpushed negative id, and zero means it had none.
+    if (trustRemotePrices) {
+        if (trustedOccasionId != 0) {
+            sale.occasionId = trustedOccasionId;
+        }
+    } else if (occasion) {
         sale.occasionId = occasion->id;
     }
     const QString receiptNumber = mintReceiptNumber(m_db);
