@@ -13,6 +13,7 @@
 #include "sale_item_repository.h"
 #include "sale_repository.h"
 #include "stock_movement_repository.h"
+#include "occasion_offer_repository.h"
 #include "occasion_repository.h"
 #include "occasion_service.h"
 #include "setting_repository.h"
@@ -97,6 +98,7 @@ private:
     // same database rather than injected: there is nothing to configure and no
     // call site to change. See the note at the same place in SaleService.
     OccasionRepository m_occasions;
+    OccasionOfferRepository m_occasionOffers;
     SettingRepository m_settings;
     OccasionService m_occasionService;
 };

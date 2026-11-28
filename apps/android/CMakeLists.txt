@@ -25,6 +25,7 @@ qt_add_qml_module(mahali-android
         qml/ProductListPage.qml
         qml/InvoicesPage.qml
         qml/SaleDetailDialog.qml
+        qml/OccasionsPage.qml
         qml/SettingsPage.qml
         qml/PlaceholderPage.qml)
 

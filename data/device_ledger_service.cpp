@@ -36,6 +36,7 @@ DeviceLedgerService::DeviceLedgerService(Database& db, const QString& deviceId)
     , m_syncSequence(db)
     , m_outbox(db)
     , m_occasions(db)
+    , m_occasionOffers(db)
     , m_settings(db)
     , m_occasionService(db, m_occasions, m_settings)
 {
@@ -141,9 +142,14 @@ DeviceOpResult DeviceLedgerService::recordSale(const QVector<core::SaleItem>& it
     // sync via the oversold flag. A local till with its own session keeps the
     // existing stock refusal.
     const bool queuedPhoneSale = cashSessionId == 0;
+    // The phone is a standalone node: the occasion running on this device and
+    // its offers decide the price the customer is charged here. The same
+    // resolveSaleItems the PC uses applies them, so the two machines do not
+    // invent two different prices for one sale.
+    const std::optional<core::Occasion> occasion = m_occasionService.current();
     const QVector<core::SaleItem> resolved =
         resolveSaleItems(m_products, items, /*allowOversold=*/queuedPhoneSale,
-                         &resolveError);
+                         &resolveError, &m_occasionOffers, occasion);
     if (resolved.isEmpty()) {
         m_db.rollback();
         result.error = resolveError;
@@ -188,7 +194,7 @@ DeviceOpResult DeviceLedgerService::recordSale(const QVector<core::SaleItem>& it
     // no event at all, and the occasion report then showed a shortfall that was
     // only an omission here — the takings were in the daily total and missing
     // from the event they belonged to.
-    if (const std::optional<core::Occasion> occasion = m_occasionService.current()) {
+    if (occasion) {
         sale.occasionId = occasion->id;
     }
     // Same mint as SaleService::recordSale, inside the same transaction as the
@@ -290,8 +296,10 @@ DeviceOpResult DeviceLedgerService::recordCustomerDebt(int customerId, const QVe
     }
 
     QString resolveError;
-    const QVector<core::SaleItem> resolved = resolveSaleItems(m_products, items, /*allowOversold=*/false,
-                                                              &resolveError);
+    const std::optional<core::Occasion> occasion = m_occasionService.current();
+    const QVector<core::SaleItem> resolved =
+        resolveSaleItems(m_products, items, /*allowOversold=*/false,
+                         &resolveError, &m_occasionOffers, occasion);
     if (resolved.isEmpty()) {
         m_db.rollback();
         result.error = resolveError;

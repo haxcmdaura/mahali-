@@ -72,7 +72,10 @@ std::optional<core::Occasion> OccasionService::current(const QDate& date) const
         }
         bool ok = false;
         const int id = stored->toInt(&ok);
-        if (!ok || id <= 0) {
+        // Zero means "none". A negative id is a phone-staged occasion that has
+        // not been pushed to the PC yet, and it is a perfectly valid target for
+        // manual mode on that phone.
+        if (!ok || id == 0) {
             return std::nullopt;
         }
         return m_occasions.findById(id);

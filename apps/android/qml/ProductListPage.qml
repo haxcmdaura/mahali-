@@ -24,6 +24,13 @@ Page {
         return (cents / 100).toFixed(2)
     }
 
+    function unitPriceCents(product) {
+        return (product && product.effectivePriceCents !== undefined
+                && product.effectivePriceCents !== null)
+               ? product.effectivePriceCents
+               : (product ? product.salePriceCents : 0)
+    }
+
     function recalculateCart() {
         var entries = cartModel.count
         var units = 0
@@ -46,7 +53,7 @@ Page {
     function weightLineTotalCents(product, grams) {
         if (!product || grams <= 0)
             return 0
-        return Math.floor(product.salePriceCents * grams / 1000)
+        return Math.floor(root.unitPriceCents(product) * grams / 1000)
     }
 
     function cartGramsFor(productId) {
@@ -80,7 +87,8 @@ Page {
         cartModel.append({
             productId: product.id,
             name: product.name,
-            unitPriceCents: product.salePriceCents,
+            unitPriceCents: root.unitPriceCents(product),
+            basePriceCents: product.salePriceCents,
             quantity: grams,
             unitKind: "weight"
         })
@@ -108,7 +116,8 @@ Page {
         cartModel.append({
             productId: product.id,
             name: product.name,
-            unitPriceCents: product.salePriceCents,
+            unitPriceCents: root.unitPriceCents(product),
+            basePriceCents: product.salePriceCents,
             quantity: 1,
             unitKind: "piece"
         })
@@ -153,7 +162,9 @@ Page {
             payload.push({
                 productId: row.productId,
                 quantity: row.quantity,
-                unitPriceCents: row.unitPriceCents,
+                unitPriceCents: (row.basePriceCents !== undefined
+                                 && row.basePriceCents !== null)
+                                ? row.basePriceCents : row.unitPriceCents,
                 unitKind: row.unitKind,
                 piecesConsumed: row.quantity
             })
@@ -182,6 +193,17 @@ Page {
             Layout.fillWidth: true
             Layout.minimumHeight: 48
             placeholderText: qsTr("Code-barres ou nom…")
+        }
+
+        Label {
+            visible: backend.currentOccasion.name !== undefined
+                     && backend.currentOccasion.name.length > 0
+            text: (backend.currentOccasion.icon || "")
+                  + " " + (backend.currentOccasion.name || "")
+            font.pixelSize: 11
+            color: Material.accent
+            elide: Text.ElideRight
+            Layout.maximumWidth: 130
         }
     }
 
@@ -230,7 +252,7 @@ Page {
                     Label {
                         Layout.fillWidth: true
                         text: modelData.barcode
-                              + "  ·  " + root.money(modelData.salePriceCents)
+                              + "  ·  " + root.money(root.unitPriceCents(modelData))
                               + "  ·  " + modelData.quantity
                         font.pixelSize: 12
                         opacity: 0.6
@@ -468,7 +490,7 @@ Page {
                 wrapMode: Text.WordWrap
                 text: qsTr("السعر/كغ: %1 — الإجمالي: %2")
                       .arg(root.money(root.pendingWeightProduct
-                                      ? root.pendingWeightProduct.salePriceCents : 0))
+                                      ? root.unitPriceCents(root.pendingWeightProduct) : 0))
                       .arg(root.money(root.weightLineTotalCents(root.pendingWeightProduct,
                                                                 weightDialog.gramsValue)))
             }

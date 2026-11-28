@@ -18,6 +18,10 @@ public:
     QVector<core::Occasion> findActive() const;
     QVector<core::Occasion> findCurrent(const QString& date) const;
     int insert(const core::Occasion& o);
+    // A new row made on a phone, before the PC has assigned an id. Negative ids
+    // are the staging namespace shared by the sync protocol: they never collide
+    // with a PC row, and the push replaces them with the PC's id.
+    int insertWithNegativeId(const core::Occasion& o);
     bool update(const core::Occasion& o);
     bool remove(int id);
     bool setActive(int id, bool active);

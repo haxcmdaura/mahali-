@@ -21,6 +21,15 @@ Page {
         return (cents / 100).toFixed(2)
     }
 
+    // The backend already folded the active occasion's offer into this figure,
+    // so the cart shows the discounted price the moment a product is added.
+    function unitPriceCents(product) {
+        return (product && product.effectivePriceCents !== undefined
+                && product.effectivePriceCents !== null)
+               ? product.effectivePriceCents
+               : (product ? product.salePriceCents : 0)
+    }
+
     function recalculateCart() {
         var cents = 0
         for (var i = 0; i < cartModel.count; ++i) {
@@ -36,7 +45,7 @@ Page {
     function weightLineTotalCents(product, grams) {
         if (!product || grams <= 0)
             return 0
-        return Math.floor(product.salePriceCents * grams / 1000)
+        return Math.floor(root.unitPriceCents(product) * grams / 1000)
     }
 
     function cartGramsFor(productId) {
@@ -70,7 +79,8 @@ Page {
         cartModel.append({
             productId: product.id,
             name: product.name,
-            unitPriceCents: product.salePriceCents,
+            unitPriceCents: root.unitPriceCents(product),
+            basePriceCents: product.salePriceCents,
             quantity: grams,
             unitKind: "weight"
         })
@@ -98,7 +108,8 @@ Page {
         cartModel.append({
             productId: product.id,
             name: product.name,
-            unitPriceCents: product.salePriceCents,
+            unitPriceCents: root.unitPriceCents(product),
+            basePriceCents: product.salePriceCents,
             quantity: 1,
             unitKind: "piece"
         })
@@ -179,7 +190,9 @@ Page {
             payload.push({
                 productId: row.productId,
                 quantity: row.quantity,
-                unitPriceCents: row.unitPriceCents,
+                unitPriceCents: (row.basePriceCents !== undefined
+                                 && row.basePriceCents !== null)
+                                ? row.basePriceCents : row.unitPriceCents,
                 unitKind: row.unitKind,
                 piecesConsumed: row.quantity
             })
@@ -202,14 +215,29 @@ Page {
     }
 
     header: ToolBar {
-        Label {
+        RowLayout {
             anchors.fill: parent
             anchors.leftMargin: 16
             anchors.rightMargin: 16
-            verticalAlignment: Text.AlignVCenter
-            text: qsTr("Vente")
-            font.bold: true
-            font.pixelSize: 20
+            spacing: 8
+
+            Label {
+                Layout.fillWidth: true
+                verticalAlignment: Text.AlignVCenter
+                text: qsTr("Vente")
+                font.bold: true
+                font.pixelSize: 20
+            }
+
+            Label {
+                visible: backend.currentOccasion.name !== undefined
+                         && backend.currentOccasion.name.length > 0
+                text: (backend.currentOccasion.icon || "")
+                      + " " + (backend.currentOccasion.name || "")
+                font.pixelSize: 12
+                color: Material.accent
+                elide: Text.ElideRight
+            }
         }
     }
 
@@ -290,7 +318,7 @@ Page {
                                 Label {
                                     Layout.fillWidth: true
                                     text: (modelData.barcode || "")
-                                          + "  ·  " + root.money(modelData.salePriceCents)
+                                          + "  ·  " + root.money(root.unitPriceCents(modelData))
                                     font.pixelSize: 12
                                     opacity: 0.6
                                     elide: Text.ElideRight
@@ -520,7 +548,7 @@ Page {
                 wrapMode: Text.WordWrap
                 text: qsTr("السعر/كغ: %1 — الإجمالي: %2")
                       .arg(root.money(root.pendingWeightProduct
-                                      ? root.pendingWeightProduct.salePriceCents : 0))
+                                      ? root.unitPriceCents(root.pendingWeightProduct) : 0))
                       .arg(root.money(root.weightLineTotalCents(root.pendingWeightProduct,
                                                                 weightDialog.gramsValue)))
             }

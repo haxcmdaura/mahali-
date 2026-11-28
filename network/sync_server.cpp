@@ -16,6 +16,7 @@
 #include "data/occasion_offer_repository.h"
 #include "data/occasion_repository.h"
 #include "data/product_repository.h"
+#include "data/setting_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
 
@@ -290,9 +291,25 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObje
                            offerArray.append(obj);
                        }
 
+                       // The mode and the forced occasion are part of the same
+                       // snapshot: without them a phone in auto mode would run
+                       // its own calendar while the PC ran a manual one.
+                       const data::SettingRepository settings(m_db);
+                       QString mode = settings.value(QStringLiteral("occasion_mode"))
+                                          .value_or(QStringLiteral("auto"));
+                       if (mode != QStringLiteral("manual") && mode != QStringLiteral("disabled")) {
+                           mode = QStringLiteral("auto");
+                       }
+                       const int activeOccasionId =
+                           settings.value(QStringLiteral("active_occasion_id"))
+                               .value_or(QStringLiteral("0"))
+                               .toInt();
+
                        QJsonObject payload;
                        payload.insert(QStringLiteral("occasions"), occasionArray);
                        payload.insert(QStringLiteral("offers"), offerArray);
+                       payload.insert(QStringLiteral("mode"), mode);
+                       payload.insert(QStringLiteral("activeOccasionId"), activeOccasionId);
                        responder.write(QJsonDocument(payload),
                                        QHttpServerResponder::StatusCode::Ok);
                    });
@@ -324,11 +341,69 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObje
                        const QJsonObject root = doc.object();
                        const QJsonArray occasions = root.value(QStringLiteral("occasions")).toArray();
                        const QJsonArray offers = root.value(QStringLiteral("offers")).toArray();
+                       const QJsonArray deletedOccasions =
+                           root.value(QStringLiteral("deletedOccasionIds")).toArray();
+                       const QJsonArray deletedOffers =
+                           root.value(QStringLiteral("deletedOfferIds")).toArray();
 
                        if (!m_db.beginWriteTransaction()) {
                            responder.write(QJsonDocument(),
                                            QHttpServerResponder::StatusCode::InternalServerError);
                            return;
+                       }
+
+                       data::SettingRepository settings(m_db);
+
+                       // Deletions first, so a push that both deletes and re-adds
+                       // the same row lands on the re-added state. Only positive
+                       // ids are meaningful here: a negative id is a phone-local
+                       // row the PC never stored.
+                       for (const QJsonValue& value : deletedOffers) {
+                           const int id = value.toInt();
+                           if (id <= 0) {
+                               continue;
+                           }
+                           QSqlQuery removeOffer(m_db.handle());
+                           removeOffer.prepare(
+                               QStringLiteral("DELETE FROM occasion_offers WHERE id = ?"));
+                           removeOffer.addBindValue(id);
+                           if (!removeOffer.exec()) {
+                               m_db.rollback();
+                               responder.write(QJsonDocument(),
+                                               QHttpServerResponder::StatusCode::BadRequest);
+                               return;
+                           }
+                       }
+                       for (const QJsonValue& value : deletedOccasions) {
+                           const int id = value.toInt();
+                           if (id <= 0) {
+                               continue;
+                           }
+                           QSqlQuery removeOffers(m_db.handle());
+                           removeOffers.prepare(
+                               QStringLiteral("DELETE FROM occasion_offers WHERE occasion_id = ?"));
+                           removeOffers.addBindValue(id);
+                           if (!removeOffers.exec()) {
+                               m_db.rollback();
+                               responder.write(QJsonDocument(),
+                                               QHttpServerResponder::StatusCode::BadRequest);
+                               return;
+                           }
+                           QSqlQuery removeOccasion(m_db.handle());
+                           removeOccasion.prepare(
+                               QStringLiteral("DELETE FROM occasions WHERE id = ?"));
+                           removeOccasion.addBindValue(id);
+                           if (!removeOccasion.exec()) {
+                               m_db.rollback();
+                               responder.write(QJsonDocument(),
+                                               QHttpServerResponder::StatusCode::BadRequest);
+                               return;
+                           }
+                           if (settings.value(QStringLiteral("active_occasion_id"))
+                                   .value_or(QString())
+                                   == QString::number(id)) {
+                               settings.remove(QStringLiteral("active_occasion_id"));
+                           }
                        }
 
                        QJsonObject occasionIdMap;
@@ -477,6 +552,43 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObje
                                    offerIdMap.insert(QString::number(oldId),
                                                      insertOffer.lastInsertId().toInt());
                                }
+                           }
+                       }
+
+                       // Mode and forced occasion travel with the snapshot so the
+                       // two nodes run the same calendar after a push.
+                       if (root.contains(QStringLiteral("mode"))) {
+                           const QString mode = root.value(QStringLiteral("mode")).toString();
+                           if (mode != QStringLiteral("auto")
+                               && mode != QStringLiteral("manual")
+                               && mode != QStringLiteral("disabled")) {
+                               m_db.rollback();
+                               responder.write(QJsonDocument(),
+                                               QHttpServerResponder::StatusCode::BadRequest);
+                               return;
+                           }
+                           settings.set(QStringLiteral("occasion_mode"), mode);
+                       }
+                       if (root.contains(QStringLiteral("activeOccasionId"))) {
+                           int activeId = root.value(QStringLiteral("activeOccasionId"))
+                                              .toVariant()
+                                              .toInt();
+                           if (activeId < 0) {
+                               const auto mapped =
+                                   occasionIdMap.constFind(QString::number(activeId));
+                               if (mapped == occasionIdMap.constEnd()) {
+                                   m_db.rollback();
+                                   responder.write(QJsonDocument(),
+                                                   QHttpServerResponder::StatusCode::BadRequest);
+                                   return;
+                               }
+                               activeId = mapped->toInt();
+                           }
+                           if (activeId > 0) {
+                               settings.set(QStringLiteral("active_occasion_id"),
+                                            QString::number(activeId));
+                           } else {
+                               settings.remove(QStringLiteral("active_occasion_id"));
                            }
                        }
 

@@ -21,6 +21,7 @@
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
+#include "data/setting_repository.h"
 #include "data/stock_movement_repository.h"
 #include "data/sync_outbox_repository.h"
 #include "network/sync_protocol.h"
@@ -150,6 +151,10 @@ private slots:
     void sale_items_returns_empty_for_foreign_sale();
     void sync_occasions_populates_phone();
     void occasions_persist_across_restart();
+    void phone_created_occasion_remaps_on_push();
+    void sale_applies_offer_discount();
+    void toggling_mode_updates_occasion_service();
+    void sync_pulls_mode_and_active_from_pc();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -1030,6 +1035,156 @@ void AndroidBackendTest::occasions_persist_across_restart()
         QCOMPARE(reopened.occasions().front().toMap().value(QStringLiteral("name")).toString(),
                  QStringLiteral("عيد"));
     }
+}
+
+// A phone-created occasion is staged under a negative id; a push asks the PC
+// for the real id and rewrites the local row (and its offer's occasion_id).
+void AndroidBackendTest::phone_created_occasion_remaps_on_push()
+{
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, port));
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+
+    // Created while offline: the auto-push is a no-op, so the id stays negative.
+    const int localId = backend.createOccasion(QStringLiteral("هاتف"),
+                                               QStringLiteral("2026-05-01"),
+                                               QStringLiteral("2026-05-10"),
+                                               QStringLiteral("🎉"),
+                                               QStringLiteral("ramadan"));
+    QVERIFY(localId < 0);
+    const int localOfferId = backend.addOffer(localId, 123, -1, 15);
+    QVERIFY(localOfferId < 0);
+
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    QSignalSpy spy(&backend, &AndroidBackend::occasionsChanged);
+    backend.pushOccasions();
+    QVERIFY(spy.wait(5000));
+
+    const auto phoneOccasions = data::OccasionRepository(phoneDb).findAll();
+    QCOMPARE(phoneOccasions.size(), 1);
+    QVERIFY(phoneOccasions.front().id > 0);
+    const int newId = phoneOccasions.front().id;
+
+    const auto serverOccasions = data::OccasionRepository(serverDb).findAll();
+    QCOMPARE(serverOccasions.size(), 1);
+    QCOMPARE(serverOccasions.front().id, newId);
+    QCOMPARE(serverOccasions.front().name, QStringLiteral("هاتف"));
+
+    const auto phoneOffers = data::OccasionOfferRepository(phoneDb).findAll();
+    QCOMPARE(phoneOffers.size(), 1);
+    QVERIFY(phoneOffers.front().id > 0);
+    QCOMPARE(phoneOffers.front().occasionId, newId);
+
+    const auto serverOffers = data::OccasionOfferRepository(serverDb).findAll();
+    QCOMPARE(serverOffers.size(), 1);
+    QCOMPARE(serverOffers.front().occasionId, newId);
+}
+
+void AndroidBackendTest::sale_applies_offer_discount()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    const int productId = seedProduct(phoneDb, QStringLiteral("OFFER-1"), 10);
+    QVERIFY(productId > 0);
+
+    AndroidBackend backend(phoneDb);
+    const QDate today = QDate::currentDate();
+    const int occasionId = backend.createOccasion(QStringLiteral("عرض"),
+                                                  today.toString(Qt::ISODate),
+                                                  today.toString(Qt::ISODate),
+                                                  QString(), QString());
+    QVERIFY(occasionId < 0);
+    QVERIFY(backend.addOffer(occasionId, productId, -1, 20) < 0);
+    backend.setOccasionMode(QStringLiteral("manual"), occasionId);
+    QCOMPARE(backend.currentOccasion().value(QStringLiteral("id")).toInt(), occasionId);
+
+    QVERIFY2(backend.sendSale(oneItem(productId), 1.0), qPrintable(backend.lastError()));
+
+    const auto sales = data::SaleRepository(phoneDb).findAll();
+    QCOMPARE(sales.size(), std::size_t(1));
+    QCOMPARE(sales.front().totalCents, 80LL);
+    QCOMPARE(sales.front().occasionId.value_or(0), occasionId);
+
+    const auto lines = data::SaleItemRepository(phoneDb).findBySaleId(sales.front().id);
+    QCOMPARE(lines.size(), std::size_t(1));
+    QCOMPARE(lines.front().unitPriceCents, 80LL);
+}
+
+void AndroidBackendTest::toggling_mode_updates_occasion_service()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+
+    const QString today = QDate::currentDate().toString(Qt::ISODate);
+    const int occasionId = backend.createOccasion(QStringLiteral("عيد"), today, today,
+                                                  QString(), QString());
+    QVERIFY(occasionId < 0);
+
+    backend.setOccasionMode(QStringLiteral("auto"), 0);
+    QCOMPARE(backend.occasionMode(), QStringLiteral("auto"));
+    QCOMPARE(backend.currentOccasion().value(QStringLiteral("id")).toInt(), occasionId);
+
+    backend.setOccasionMode(QStringLiteral("disabled"), 0);
+    QCOMPARE(backend.occasionMode(), QStringLiteral("disabled"));
+    QVERIFY(backend.currentOccasion().isEmpty());
+
+    backend.setOccasionMode(QStringLiteral("manual"), occasionId);
+    QCOMPARE(backend.occasionMode(), QStringLiteral("manual"));
+    QCOMPARE(backend.currentOccasion().value(QStringLiteral("id")).toInt(), occasionId);
+}
+
+// Before any local override, a pull adopts the PC's mode and forced occasion.
+void AndroidBackendTest::sync_pulls_mode_and_active_from_pc()
+{
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    const QDate today = QDate::currentDate();
+    core::Occasion occasion;
+    occasion.name = QStringLiteral("مناسبة الحاسوب");
+    occasion.startsAt = today.toString(Qt::ISODate);
+    occasion.endsAt = today.toString(Qt::ISODate);
+    occasion.active = true;
+    occasion.createdAt = QDateTime::currentDateTime().toString(Qt::ISODate);
+    const int occasionId = data::OccasionRepository(serverDb).insert(occasion);
+    QVERIFY(occasionId > 0);
+    data::SettingRepository settings(serverDb);
+    settings.set(QStringLiteral("occasion_mode"), QStringLiteral("manual"));
+    settings.set(QStringLiteral("active_occasion_id"), QString::number(occasionId));
+
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, port));
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+
+    QSignalSpy spy(&backend, &AndroidBackend::occasionsChanged);
+    backend.syncOccasions();
+    QVERIFY(spy.wait(5000));
+
+    QCOMPARE(backend.occasionMode(), QStringLiteral("manual"));
+    QCOMPARE(backend.currentOccasion().value(QStringLiteral("id")).toInt(), occasionId);
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)

@@ -27,6 +27,7 @@
 #include "data/device_ledger_service.h"
 #include "data/occasion_offer_repository.h"
 #include "data/occasion_repository.h"
+#include "data/occasion_service.h"
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
@@ -51,6 +52,51 @@ const QString kServerUrlSetting = QStringLiteral("android_server_url");
 const QString kSyncKeySetting = QStringLiteral("android_sync_key");
 const QString kDeviceNameSetting = QStringLiteral("android_device_name");
 const QString kDefaultDeviceName = QStringLiteral("Android");
+const QString kOccasionModeSetting = QStringLiteral("occasion_mode");
+const QString kActiveOccasionSetting = QStringLiteral("active_occasion_id");
+const QString kOccasionOverrideSetting = QStringLiteral("android_occasion_mode_override");
+const QString kDeletedOccasionsSetting = QStringLiteral("android_deleted_occasions");
+const QString kDeletedOffersSetting = QStringLiteral("android_deleted_offers");
+
+QString normalizedOccasionMode(QString mode)
+{
+    mode = mode.trimmed().toLower();
+    if (mode == QStringLiteral("manual") || mode == QStringLiteral("disabled")) {
+        return mode;
+    }
+    return QStringLiteral("auto");
+}
+
+// Deletion ids are kept as a small CSV setting so a delete made offline still
+// reaches the PC after a restart; the push clears the list once it lands.
+void appendDeletedId(app::data::SettingRepository& settings, const QString& key, int id)
+{
+    if (id <= 0) {
+        return;
+    }
+    QStringList ids = settings.value(key).value_or(QString())
+                          .split(QLatin1Char(','), Qt::SkipEmptyParts);
+    const QString text = QString::number(id);
+    if (!ids.contains(text)) {
+        ids.append(text);
+    }
+    settings.set(key, ids.join(QLatin1Char(',')));
+}
+
+QJsonArray readDeletedIds(app::data::SettingRepository& settings, const QString& key)
+{
+    QJsonArray array;
+    const QStringList ids = settings.value(key).value_or(QString())
+                                .split(QLatin1Char(','), Qt::SkipEmptyParts);
+    for (const QString& id : ids) {
+        bool ok = false;
+        const int value = id.toInt(&ok);
+        if (ok && value > 0) {
+            array.append(value);
+        }
+    }
+    return array;
+}
 
 QString normalizedBase(QString base)
 {
@@ -299,10 +345,42 @@ void AndroidBackend::refresh()
     app::data::ProductRepository repo(m_db);
     const std::vector<app::core::Product> products = repo.findAll();
 
+    // Price the cart from the same occasion the sale will be resolved against,
+    // so an offer shows the moment a product is added instead of only when the
+    // sale is saved. One query for the whole occasion, not one per product.
+    app::data::OccasionRepository occasionRepo(m_db);
+    app::data::SettingRepository settings(m_db);
+    app::data::OccasionService occasionService(m_db, occasionRepo, settings);
+    const std::optional<app::core::Occasion> occasion = occasionService.current();
+    std::map<int, app::core::OccasionOffer> offers;
+    if (occasion) {
+        for (const app::core::OccasionOffer& offer :
+             app::data::OccasionOfferRepository(m_db).findByOccasionId(occasion->id)) {
+            offers.emplace(offer.productId, offer);
+        }
+    }
+
     QVariantList rows;
     for (const app::core::Product& product : products) {
         if (rows.size() >= kMaxProducts)
             break;
+
+        long long effectiveCents = product.salePriceCents;
+        bool hasOffer = false;
+        long long bonusPieces = 0;
+        const auto offer = offers.find(product.id);
+        if (offer != offers.end()) {
+            hasOffer = true;
+            bonusPieces = offer->second.bonusPieces;
+            if (offer->second.offerPriceCents && *offer->second.offerPriceCents >= 0) {
+                effectiveCents = *offer->second.offerPriceCents;
+            } else if (offer->second.discountPercent
+                       && *offer->second.discountPercent > 0) {
+                const long long percent = qBound(0LL, *offer->second.discountPercent, 100LL);
+                effectiveCents = product.salePriceCents
+                                 - (product.salePriceCents * percent / 100);
+            }
+        }
 
         QVariantMap row;
         row.insert(QStringLiteral("id"), product.id);
@@ -310,6 +388,11 @@ void AndroidBackend::refresh()
         row.insert(QStringLiteral("name"), product.name);
         row.insert(QStringLiteral("salePriceCents"),
                    QVariant::fromValue(static_cast<qlonglong>(product.salePriceCents)));
+        row.insert(QStringLiteral("effectivePriceCents"),
+                   QVariant::fromValue(static_cast<qlonglong>(effectiveCents)));
+        row.insert(QStringLiteral("hasOffer"), hasOffer);
+        row.insert(QStringLiteral("bonusPieces"),
+                   QVariant::fromValue(static_cast<qlonglong>(bonusPieces)));
         row.insert(QStringLiteral("quantity"),
                    QVariant::fromValue(static_cast<qlonglong>(product.quantity)));
         row.insert(QStringLiteral("soldByWeight"), product.soldByWeight);
@@ -532,6 +615,33 @@ void AndroidBackend::refreshOccasions()
     m_occasions = occasions;
     m_occasionOffers = offers;
     emit occasionsChanged();
+    // The active occasion can change offer prices, so the product cache (which
+    // carries effectivePriceCents) is refreshed with it.
+    refresh();
+}
+
+QString AndroidBackend::occasionMode() const
+{
+    app::data::SettingRepository settings(m_db);
+    return normalizedOccasionMode(
+        settings.value(kOccasionModeSetting).value_or(QStringLiteral("auto")));
+}
+
+QVariantMap AndroidBackend::currentOccasion() const
+{
+    QVariantMap row;
+    app::data::OccasionRepository occasions(m_db);
+    app::data::SettingRepository settings(m_db);
+    app::data::OccasionService service(m_db, occasions, settings);
+    if (const std::optional<app::core::Occasion> occasion = service.current()) {
+        row.insert(QStringLiteral("id"), occasion->id);
+        row.insert(QStringLiteral("name"), occasion->name);
+        row.insert(QStringLiteral("icon"), occasion->icon);
+        row.insert(QStringLiteral("startsAt"), occasion->startsAt);
+        row.insert(QStringLiteral("endsAt"), occasion->endsAt);
+        row.insert(QStringLiteral("themeKey"), occasion->themeKey);
+    }
+    return row;
 }
 
 void AndroidBackend::syncOccasions()
@@ -622,10 +732,396 @@ void AndroidBackend::syncOccasions()
             }
         }
 
+        // A phone that has not been locally overridden follows the PC's mode and
+        // forced occasion. Once the user touches the toggle on the phone, the
+        // override flag keeps a later pull from silently reverting it.
+        app::data::SettingRepository settings(m_db);
+        if (settings.value(kOccasionOverrideSetting).value_or(QStringLiteral("0"))
+            != QStringLiteral("1")) {
+            const QJsonObject root = doc.object();
+            if (root.contains(QStringLiteral("mode"))) {
+                settings.set(kOccasionModeSetting,
+                             normalizedOccasionMode(
+                                 root.value(QStringLiteral("mode")).toString()));
+            }
+            if (root.contains(QStringLiteral("activeOccasionId"))) {
+                const int active =
+                    root.value(QStringLiteral("activeOccasionId")).toVariant().toInt();
+                if (active > 0) {
+                    settings.set(kActiveOccasionSetting, QString::number(active));
+                } else {
+                    settings.remove(kActiveOccasionSetting);
+                }
+            }
+        }
+
         if (!m_db.commit()) {
             setLastError(m_db.lastError());
             return;
         }
+        refreshOccasions();
+    });
+}
+
+int AndroidBackend::createOccasion(const QString& name, const QString& startsAt,
+                                   const QString& endsAt, const QString& icon,
+                                   const QString& themeKey)
+{
+    const QString trimmedName = name.trimmed();
+    if (trimmedName.isEmpty()) {
+        setLastError(QStringLiteral("occasion name is required"));
+        return 0;
+    }
+    app::core::Occasion occasion;
+    occasion.name = trimmedName;
+    occasion.startsAt = startsAt.trimmed();
+    occasion.endsAt = endsAt.trimmed();
+    occasion.icon = icon;
+    occasion.active = true;
+    occasion.createdAt = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    occasion.themeKey = themeKey;
+
+    const int id = app::data::OccasionRepository(m_db).insertWithNegativeId(occasion);
+    if (id == 0) {
+        setLastError(m_db.lastError());
+        return 0;
+    }
+    refreshOccasions();
+    pushOccasions();
+    return id;
+}
+
+bool AndroidBackend::updateOccasion(int id, const QString& name, const QString& startsAt,
+                                    const QString& endsAt, const QString& icon,
+                                    const QString& themeKey, bool active)
+{
+    app::core::Occasion occasion;
+    occasion.id = id;
+    occasion.name = name.trimmed();
+    occasion.startsAt = startsAt.trimmed();
+    occasion.endsAt = endsAt.trimmed();
+    occasion.icon = icon;
+    occasion.active = active;
+    occasion.themeKey = themeKey;
+    if (occasion.name.isEmpty()) {
+        setLastError(QStringLiteral("occasion name is required"));
+        return false;
+    }
+    if (!app::data::OccasionRepository(m_db).update(occasion)) {
+        setLastError(m_db.lastError());
+        return false;
+    }
+    refreshOccasions();
+    pushOccasions();
+    return true;
+}
+
+bool AndroidBackend::deleteOccasion(int id)
+{
+    if (id == 0) {
+        return false;
+    }
+    if (!m_db.beginWriteTransaction()) {
+        setLastError(m_db.lastError());
+        return false;
+    }
+    // Track only rows the PC knows. A negative id never left this phone, so
+    // there is nothing for the PC to delete.
+    app::data::SettingRepository settings(m_db);
+    appendDeletedId(settings, kDeletedOccasionsSetting, id);
+    if (!app::data::OccasionOfferRepository(m_db).removeByOccasionId(id)
+        || !app::data::OccasionRepository(m_db).remove(id)) {
+        m_db.rollback();
+        setLastError(m_db.lastError());
+        return false;
+    }
+    if (!m_db.commit()) {
+        setLastError(m_db.lastError());
+        return false;
+    }
+    refreshOccasions();
+    pushOccasions();
+    return true;
+}
+
+int AndroidBackend::addOffer(int occasionId, int productId, int offerPriceCents,
+                             int discountPercent)
+{
+    if (occasionId == 0 || productId <= 0
+        || (offerPriceCents < 0 && discountPercent < 0)) {
+        setLastError(QStringLiteral("invalid offer"));
+        return 0;
+    }
+    app::core::OccasionOffer offer;
+    offer.occasionId = occasionId;
+    offer.productId = productId;
+    if (offerPriceCents >= 0) {
+        offer.offerPriceCents = offerPriceCents;
+    }
+    if (discountPercent >= 0) {
+        offer.discountPercent = discountPercent;
+    }
+    const int id = app::data::OccasionOfferRepository(m_db).insertWithNegativeId(offer);
+    if (id == 0) {
+        setLastError(m_db.lastError());
+        return 0;
+    }
+    refreshOccasions();
+    pushOccasions();
+    return id;
+}
+
+bool AndroidBackend::updateOffer(int offerId, int occasionId, int productId,
+                                 int offerPriceCents, int discountPercent)
+{
+    if (offerId == 0 || occasionId == 0 || productId <= 0
+        || (offerPriceCents < 0 && discountPercent < 0)) {
+        setLastError(QStringLiteral("invalid offer"));
+        return false;
+    }
+    app::core::OccasionOffer offer;
+    offer.id = offerId;
+    offer.occasionId = occasionId;
+    offer.productId = productId;
+    if (offerPriceCents >= 0) {
+        offer.offerPriceCents = offerPriceCents;
+    }
+    if (discountPercent >= 0) {
+        offer.discountPercent = discountPercent;
+    }
+    if (!app::data::OccasionOfferRepository(m_db).update(offer)) {
+        setLastError(m_db.lastError());
+        return false;
+    }
+    refreshOccasions();
+    pushOccasions();
+    return true;
+}
+
+bool AndroidBackend::removeOffer(int offerId)
+{
+    if (offerId == 0) {
+        return false;
+    }
+    if (!m_db.beginWriteTransaction()) {
+        setLastError(m_db.lastError());
+        return false;
+    }
+    app::data::SettingRepository settings(m_db);
+    appendDeletedId(settings, kDeletedOffersSetting, offerId);
+    if (!app::data::OccasionOfferRepository(m_db).remove(offerId)) {
+        m_db.rollback();
+        setLastError(m_db.lastError());
+        return false;
+    }
+    if (!m_db.commit()) {
+        setLastError(m_db.lastError());
+        return false;
+    }
+    refreshOccasions();
+    pushOccasions();
+    return true;
+}
+
+void AndroidBackend::setOccasionMode(const QString& mode, int activeOccasionId)
+{
+    const QString normalized = normalizedOccasionMode(mode);
+    if (!m_db.beginWriteTransaction()) {
+        setLastError(m_db.lastError());
+        return;
+    }
+    app::data::SettingRepository settings(m_db);
+    settings.set(kOccasionModeSetting, normalized);
+    // A negative id is a valid staged occasion: it must be remembered so the
+    // manual mode works offline and the push can map it to the PC's id.
+    if (activeOccasionId != 0) {
+        settings.set(kActiveOccasionSetting, QString::number(activeOccasionId));
+    } else {
+        settings.remove(kActiveOccasionSetting);
+    }
+    // A deliberate local choice must survive the next pull. followPcOccasionMode
+    // is the way back to mirroring the PC.
+    settings.set(kOccasionOverrideSetting, QStringLiteral("1"));
+    if (!m_db.commit()) {
+        m_db.rollback();
+        setLastError(m_db.lastError());
+        return;
+    }
+    refreshOccasions();
+    pushOccasions();
+}
+
+void AndroidBackend::followPcOccasionMode()
+{
+    app::data::SettingRepository settings(m_db);
+    settings.set(kOccasionOverrideSetting, QStringLiteral("0"));
+    syncOccasions();
+}
+
+void AndroidBackend::pushOccasions()
+{
+    if (m_serverUrl.isEmpty() || m_syncKey.isEmpty()) {
+        return;
+    }
+
+    app::data::SettingRepository settings(m_db);
+    const QString mode =
+        normalizedOccasionMode(settings.value(kOccasionModeSetting)
+                                   .value_or(QStringLiteral("auto")));
+    const int activeId =
+        settings.value(kActiveOccasionSetting).value_or(QStringLiteral("0")).toInt();
+
+    QJsonArray occasions;
+    for (const app::core::Occasion& occasion :
+         app::data::OccasionRepository(m_db).findAll()) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), occasion.id);
+        obj.insert(QStringLiteral("name"), occasion.name);
+        obj.insert(QStringLiteral("startsAt"), occasion.startsAt);
+        obj.insert(QStringLiteral("endsAt"), occasion.endsAt);
+        obj.insert(QStringLiteral("icon"), occasion.icon);
+        obj.insert(QStringLiteral("active"), occasion.active);
+        obj.insert(QStringLiteral("createdAt"), occasion.createdAt);
+        obj.insert(QStringLiteral("themeKey"), occasion.themeKey);
+        occasions.append(obj);
+    }
+
+    QJsonArray offers;
+    for (const app::core::OccasionOffer& offer :
+         app::data::OccasionOfferRepository(m_db).findAll()) {
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), offer.id);
+        obj.insert(QStringLiteral("occasionId"), offer.occasionId);
+        obj.insert(QStringLiteral("productId"), offer.productId);
+        obj.insert(QStringLiteral("offerPriceCents"),
+                   offer.offerPriceCents.has_value()
+                       ? QJsonValue(QString::number(*offer.offerPriceCents))
+                       : QJsonValue(QJsonValue::Null));
+        obj.insert(QStringLiteral("discountPercent"),
+                   offer.discountPercent.has_value()
+                       ? QJsonValue(QString::number(*offer.discountPercent))
+                       : QJsonValue(QJsonValue::Null));
+        obj.insert(QStringLiteral("bonusPieces"),
+                   QJsonValue(QString::number(offer.bonusPieces)));
+        offers.append(obj);
+    }
+
+    QJsonObject root;
+    root.insert(QStringLiteral("occasions"), occasions);
+    root.insert(QStringLiteral("offers"), offers);
+    root.insert(QStringLiteral("mode"), mode);
+    root.insert(QStringLiteral("activeOccasionId"), activeId);
+    root.insert(QStringLiteral("deletedOccasionIds"),
+                readDeletedIds(settings, kDeletedOccasionsSetting));
+    root.insert(QStringLiteral("deletedOfferIds"),
+                readDeletedIds(settings, kDeletedOffersSetting));
+
+    const QByteArray body = QJsonDocument(root).toJson(QJsonDocument::Compact);
+    const QByteArray signature =
+        app::network::SyncProtocol::hmacSha256(body, m_syncKey.toUtf8());
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    QUrl url(normalizedBase(m_serverUrl) + QStringLiteral("/api/occasions/sync"));
+    QNetworkRequest request(url);
+    request.setRawHeader("X-Mahali-Signature", signature.toHex());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    QNetworkReply* reply = manager->post(request, body);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, manager]() {
+        reply->deleteLater();
+        manager->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            setLastError(reply->errorString());
+            return;
+        }
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+            setLastError(QStringLiteral("occasion push failed: HTTP %1")
+                             .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute)
+                                      .toInt()));
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject() || !doc.object().value(QStringLiteral("ok")).toBool()) {
+            setLastError(QStringLiteral("occasion push rejected"));
+            return;
+        }
+        const QJsonObject occasionMap =
+            doc.object().value(QStringLiteral("occasionIdMap")).toObject();
+        const QJsonObject offerMap =
+            doc.object().value(QStringLiteral("offerIdMap")).toObject();
+
+        if (!m_db.beginWriteTransaction()) {
+            setLastError(m_db.lastError());
+            return;
+        }
+        app::data::SettingRepository settings(m_db);
+
+        // Negative ids the PC just resolved become the real ids. Offers that
+        // pointed at a staged occasion follow it before their own ids change.
+        for (auto it = occasionMap.begin(); it != occasionMap.end(); ++it) {
+            bool oldOk = false;
+            const int oldId = it.key().toInt(&oldOk);
+            const int newId = it.value().toInt();
+            if (!oldOk || oldId >= 0 || newId <= 0) {
+                continue;
+            }
+            QSqlQuery updateOccasion(m_db.handle());
+            updateOccasion.prepare(
+                QStringLiteral("UPDATE occasions SET id = ? WHERE id = ?"));
+            updateOccasion.addBindValue(newId);
+            updateOccasion.addBindValue(oldId);
+            if (!updateOccasion.exec()) {
+                m_db.rollback();
+                setLastError(updateOccasion.lastError().text());
+                return;
+            }
+            QSqlQuery updateOffers(m_db.handle());
+            updateOffers.prepare(
+                QStringLiteral("UPDATE occasion_offers SET occasion_id = ? WHERE occasion_id = ?"));
+            updateOffers.addBindValue(newId);
+            updateOffers.addBindValue(oldId);
+            if (!updateOffers.exec()) {
+                m_db.rollback();
+                setLastError(updateOffers.lastError().text());
+                return;
+            }
+            if (settings.value(kActiveOccasionSetting).value_or(QString())
+                == QString::number(oldId)) {
+                settings.set(kActiveOccasionSetting, QString::number(newId));
+            }
+        }
+
+        for (auto it = offerMap.begin(); it != offerMap.end(); ++it) {
+            bool oldOk = false;
+            const int oldId = it.key().toInt(&oldOk);
+            const int newId = it.value().toInt();
+            if (!oldOk || oldId >= 0 || newId <= 0) {
+                continue;
+            }
+            QSqlQuery updateOffer(m_db.handle());
+            updateOffer.prepare(
+                QStringLiteral("UPDATE occasion_offers SET id = ? WHERE id = ?"));
+            updateOffer.addBindValue(newId);
+            updateOffer.addBindValue(oldId);
+            if (!updateOffer.exec()) {
+                m_db.rollback();
+                setLastError(updateOffer.lastError().text());
+                return;
+            }
+        }
+
+        settings.remove(kDeletedOccasionsSetting);
+        settings.remove(kDeletedOffersSetting);
+        // The PC now carries the same mode this phone just pushed, so the local
+        // override has done its job and future pulls may follow the PC again.
+        settings.set(kOccasionOverrideSetting, QStringLiteral("0"));
+
+        if (!m_db.commit()) {
+            m_db.rollback();
+            setLastError(m_db.lastError());
+            return;
+        }
+        setLastError(QString());
         refreshOccasions();
     });
 }

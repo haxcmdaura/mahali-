@@ -22,6 +22,7 @@
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
+#include "data/setting_repository.h"
 #include "data/stock_movement_repository.h"
 #include "network/sync_processor.h"
 #include "network/sync_protocol.h"
@@ -65,6 +66,7 @@ private slots:
     void occasionsGetReturnsTables();
     void occasionsSyncRequiresHmac();
     void occasionsSyncInsertsAndMapsNegativeIds();
+    void occasionsSyncUpdatesModeAndDeletes();
     void cleanup();
 
 private:
@@ -1265,6 +1267,64 @@ void SyncServerTest::occasionsSyncInsertsAndMapsNegativeIds()
     QVERIFY(updatedStored.has_value());
     QCOMPARE(updatedStored->name, QStringLiteral("اسم محدّث"));
     QCOMPARE(data::OccasionRepository(db).findAll().size(), 1);
+}
+
+void SyncServerTest::occasionsSyncUpdatesModeAndDeletes()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    core::Occasion first;
+    first.name = QStringLiteral("تبقى");
+    first.startsAt = QStringLiteral("2026-01-01");
+    first.endsAt = QStringLiteral("2026-01-31");
+    first.active = true;
+    first.createdAt = QStringLiteral("2026-01-01T00:00:00.000");
+    const int keepId = data::OccasionRepository(db).insert(first);
+    QVERIFY(keepId > 0);
+
+    core::Occasion second = first;
+    second.name = QStringLiteral("تُحذف");
+    const int deleteId = data::OccasionRepository(db).insert(second);
+    QVERIFY(deleteId > 0);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("occasions"), QJsonArray());
+    body.insert(QStringLiteral("offers"), QJsonArray());
+    body.insert(QStringLiteral("mode"), QStringLiteral("manual"));
+    body.insert(QStringLiteral("activeOccasionId"), keepId);
+    body.insert(QStringLiteral("deletedOccasionIds"), QJsonArray{deleteId});
+    body.insert(QStringLiteral("deletedOfferIds"), QJsonArray());
+
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/occasions/sync").arg(port)));
+    request.setRawHeader("X-Mahali-Signature",
+                         network::SyncProtocol::hmacSha256(json, m_key).toHex());
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    QNetworkReply* reply = manager.post(request, json);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+    reply->deleteLater();
+
+    const data::SettingRepository settings(db);
+    QCOMPARE(settings.value(QStringLiteral("occasion_mode")).value_or(QString()),
+             QStringLiteral("manual"));
+    QCOMPARE(settings.value(QStringLiteral("active_occasion_id")).value_or(QString()).toInt(),
+             keepId);
+    QVERIFY(data::OccasionRepository(db).findById(keepId).has_value());
+    QVERIFY(!data::OccasionRepository(db).findById(deleteId).has_value());
 }
 
 QTEST_GUILESS_MAIN(SyncServerTest)

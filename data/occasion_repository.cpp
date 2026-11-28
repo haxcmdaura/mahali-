@@ -126,6 +126,34 @@ int OccasionRepository::insert(const core::Occasion& o)
     return query.lastInsertId().toInt();
 }
 
+int OccasionRepository::insertWithNegativeId(const core::Occasion& o)
+{
+    QSqlQuery minQuery(m_db.handle());
+    int nextId = -1;
+    if (minQuery.exec(QStringLiteral("SELECT MIN(id) FROM occasions WHERE id < 0"))
+        && minQuery.next() && !minQuery.value(0).isNull()) {
+        nextId = minQuery.value(0).toInt() - 1;
+    }
+
+    QSqlQuery query(m_db.handle());
+    query.prepare(
+        QStringLiteral("INSERT INTO occasions (id, name, starts_at, ends_at, icon, active, created_at, "
+                       "theme_key) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"));
+    query.addBindValue(nextId);
+    query.addBindValue(o.name);
+    query.addBindValue(o.startsAt.isNull() ? QStringLiteral("") : o.startsAt);
+    query.addBindValue(o.endsAt.isNull() ? QStringLiteral("") : o.endsAt);
+    query.addBindValue(o.icon.isNull() ? QStringLiteral("") : o.icon);
+    query.addBindValue(o.active ? 1 : 0);
+    query.addBindValue(o.createdAt.isNull() ? QStringLiteral("") : o.createdAt);
+    query.addBindValue(o.themeKey);
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(), QStringLiteral("OccasionRepository::insertWithNegativeId"));
+        return 0;
+    }
+    return nextId;
+}
+
 bool OccasionRepository::update(const core::Occasion& o)
 {
     QSqlQuery query(m_db.handle());

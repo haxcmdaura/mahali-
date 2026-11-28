@@ -24,9 +24,7 @@ ApplicationWindow {
 
         InvoicesPage {}
 
-        PlaceholderPage {
-            title: qsTr("Occasions")
-        }
+        OccasionsPage {}
 
         SettingsPage {}
     }

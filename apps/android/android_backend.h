@@ -30,6 +30,8 @@ class AndroidBackend : public QObject
     Q_PROPERTY(bool loadingStoreSales READ loadingStoreSales NOTIFY loadingStoreSalesChanged)
     Q_PROPERTY(QVariantList occasions READ occasions NOTIFY occasionsChanged)
     Q_PROPERTY(QVariantList occasionOffers READ occasionOffers NOTIFY occasionsChanged)
+    Q_PROPERTY(QVariantMap currentOccasion READ currentOccasion NOTIFY occasionsChanged)
+    Q_PROPERTY(QString occasionMode READ occasionMode NOTIFY occasionsChanged)
 
 public:
     explicit AndroidBackend(app::data::Database& db, QObject* parent = nullptr);
@@ -53,6 +55,8 @@ public:
 
     QVariantList occasions() const { return m_occasions; }
     QVariantList occasionOffers() const { return m_occasionOffers; }
+    QVariantMap currentOccasion() const;
+    QString occasionMode() const;
 
     // Each setter writes the value through to the settings table immediately,
     // so it survives a restart without a separate "save" step.
@@ -93,6 +97,32 @@ public:
     // tables. Upsert, not replace: a locally created row the PC does not know
     // yet must survive the next catalog sync. Uses the stored key like products.
     Q_INVOKABLE void syncOccasions();
+
+    // Phone-side CRUD. New rows are staged under a negative id; the next
+    // pushOccasions() asks the PC for a real id and rewrites the local row.
+    Q_INVOKABLE int createOccasion(const QString& name, const QString& startsAt,
+                                   const QString& endsAt, const QString& icon,
+                                   const QString& themeKey);
+    Q_INVOKABLE bool updateOccasion(int id, const QString& name, const QString& startsAt,
+                                    const QString& endsAt, const QString& icon,
+                                    const QString& themeKey, bool active);
+    Q_INVOKABLE bool deleteOccasion(int id);
+    // offerPriceCents < 0 means "no fixed price"; discountPercent < 0 means
+    // "no percentage". At least one should be >= 0 for a meaningful offer.
+    Q_INVOKABLE int addOffer(int occasionId, int productId, int offerPriceCents,
+                             int discountPercent);
+    Q_INVOKABLE bool updateOffer(int offerId, int occasionId, int productId,
+                                 int offerPriceCents, int discountPercent);
+    Q_INVOKABLE bool removeOffer(int offerId);
+
+    // Sets the local mode/active occasion, marks a local override (so a later
+    // pull does not silently undo it), and pushes to the PC when connected.
+    Q_INVOKABLE void setOccasionMode(const QString& mode, int activeOccasionId);
+    // Drops the local override and adopts the PC's mode on the next pull.
+    Q_INVOKABLE void followPcOccasionMode();
+    // Pushes the phone's occasions, offers, mode and pending deletions to the
+    // PC and adopts the ids the PC assigns to new rows.
+    Q_INVOKABLE void pushOccasions();
 
     // Records the sale locally and in the outbox in one transaction, then
     // returns immediately. The network flush is deferred, so this returns true
