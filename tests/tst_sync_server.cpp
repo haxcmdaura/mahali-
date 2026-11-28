@@ -17,6 +17,8 @@
 #include "data/audit_log_repository.h"
 #include "data/customer_repository.h"
 #include "data/customer_transaction_repository.h"
+#include "data/occasion_offer_repository.h"
+#include "data/occasion_repository.h"
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
@@ -59,6 +61,10 @@ private slots:
     void get_sales_requires_hmac();
     void get_sales_returns_today_by_default();
     void get_sales_with_from_to_filters();
+    void occasionsGetRequiresKey();
+    void occasionsGetReturnsTables();
+    void occasionsSyncRequiresHmac();
+    void occasionsSyncInsertsAndMapsNegativeIds();
     void cleanup();
 
 private:
@@ -1053,6 +1059,212 @@ void SyncServerTest::get_sales_with_from_to_filters()
                salesSignature(QStringLiteral("2026-03-15"), QStringLiteral("2026-03-15"), m_key),
                &status);
     QCOMPARE(status, 403);
+}
+
+void SyncServerTest::occasionsGetRequiresKey()
+{
+    QFile::remove(m_dbPath);
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/occasions").arg(port)));
+    QNetworkReply* reply = manager.get(request);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 403);
+    reply->deleteLater();
+}
+
+void SyncServerTest::occasionsGetReturnsTables()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    core::Occasion occasion;
+    occasion.name = QStringLiteral("رمضان");
+    occasion.startsAt = QStringLiteral("2026-02-17T00:00:00.000");
+    occasion.endsAt = QStringLiteral("2026-03-18T23:59:59.999");
+    occasion.icon = QStringLiteral("🌙");
+    occasion.active = true;
+    occasion.createdAt = QStringLiteral("2026-01-01T00:00:00.000");
+    occasion.themeKey = QStringLiteral("ramadan");
+    const int occasionId = data::OccasionRepository(db).insert(occasion);
+    QVERIFY(occasionId > 0);
+
+    core::OccasionOffer offer;
+    offer.occasionId = occasionId;
+    offer.productId = m_productId;
+    offer.offerPriceCents = 999;
+    offer.discountPercent = 10;
+    offer.bonusPieces = 2;
+    QVERIFY(data::OccasionOfferRepository(db).insert(offer) > 0);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/occasions").arg(port)));
+    request.setRawHeader("X-Mahali-Key", m_key);
+    QNetworkReply* reply = manager.get(request);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 200);
+
+    const QJsonObject payload = QJsonDocument::fromJson(reply->readAll()).object();
+    reply->deleteLater();
+    const QJsonArray occasions = payload.value(QStringLiteral("occasions")).toArray();
+    QCOMPARE(occasions.size(), 1);
+    const QJsonObject occ = occasions.at(0).toObject();
+    QCOMPARE(occ.value(QStringLiteral("id")).toInt(), occasionId);
+    QCOMPARE(occ.value(QStringLiteral("name")).toString(), QStringLiteral("رمضان"));
+    QCOMPARE(occ.value(QStringLiteral("themeKey")).toString(), QStringLiteral("ramadan"));
+    QVERIFY(occ.value(QStringLiteral("active")).toBool());
+
+    const QJsonArray offers = payload.value(QStringLiteral("offers")).toArray();
+    QCOMPARE(offers.size(), 1);
+    const QJsonObject off = offers.at(0).toObject();
+    QCOMPARE(off.value(QStringLiteral("occasionId")).toInt(), occasionId);
+    QCOMPARE(off.value(QStringLiteral("productId")).toInt(), m_productId);
+    QCOMPARE(off.value(QStringLiteral("offerPriceCents")).toString(), QStringLiteral("999"));
+    QCOMPARE(off.value(QStringLiteral("discountPercent")).toString(), QStringLiteral("10"));
+    QCOMPARE(off.value(QStringLiteral("bonusPieces")).toString(), QStringLiteral("2"));
+}
+
+void SyncServerTest::occasionsSyncRequiresHmac()
+{
+    QFile::remove(m_dbPath);
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QJsonObject body;
+    body.insert(QStringLiteral("occasions"), QJsonArray());
+    body.insert(QStringLiteral("offers"), QJsonArray());
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/occasions/sync").arg(port)));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    QNetworkReply* reply = manager.post(request, json);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 403);
+    reply->deleteLater();
+}
+
+void SyncServerTest::occasionsSyncInsertsAndMapsNegativeIds()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QNetworkAccessManager manager;
+    auto post = [&](const QJsonObject& body, int* status) {
+        const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+        QNetworkRequest request(
+            QUrl(QStringLiteral("http://127.0.0.1:%1/api/occasions/sync").arg(port)));
+        request.setRawHeader("X-Mahali-Signature",
+                             network::SyncProtocol::hmacSha256(json, m_key).toHex());
+        request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+        QNetworkReply* reply = manager.post(request, json);
+        QEventLoop loop;
+        QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+        loop.exec();
+        if (status != nullptr) {
+            *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+        }
+        const QJsonObject response = QJsonDocument::fromJson(reply->readAll()).object();
+        reply->deleteLater();
+        return response;
+    };
+
+    QJsonObject occasion;
+    occasion.insert(QStringLiteral("id"), -1);
+    occasion.insert(QStringLiteral("name"), QStringLiteral("مناسبة الهاتف"));
+    occasion.insert(QStringLiteral("startsAt"), QStringLiteral("2026-05-01T00:00:00.000"));
+    occasion.insert(QStringLiteral("endsAt"), QStringLiteral("2026-05-10T23:59:59.999"));
+    occasion.insert(QStringLiteral("icon"), QStringLiteral("🎉"));
+    occasion.insert(QStringLiteral("active"), true);
+    occasion.insert(QStringLiteral("createdAt"), QStringLiteral("2026-04-01T00:00:00.000"));
+    occasion.insert(QStringLiteral("themeKey"), QString());
+
+    QJsonObject offer;
+    offer.insert(QStringLiteral("id"), -10);
+    offer.insert(QStringLiteral("occasionId"), -1);
+    offer.insert(QStringLiteral("productId"), m_productId);
+    offer.insert(QStringLiteral("offerPriceCents"), QStringLiteral("1500"));
+    offer.insert(QStringLiteral("discountPercent"), QJsonValue::Null);
+    offer.insert(QStringLiteral("bonusPieces"), QStringLiteral("0"));
+
+    QJsonObject body;
+    body.insert(QStringLiteral("occasions"), QJsonArray{occasion});
+    body.insert(QStringLiteral("offers"), QJsonArray{offer});
+
+    int status = 0;
+    const QJsonObject response = post(body, &status);
+    QCOMPARE(status, 200);
+    QVERIFY(response.value(QStringLiteral("ok")).toBool());
+
+    const QJsonObject occasionMap =
+        response.value(QStringLiteral("occasionIdMap")).toObject();
+    const int newOccasionId = occasionMap.value(QStringLiteral("-1")).toInt();
+    QVERIFY(newOccasionId > 0);
+    const QJsonObject offerMap = response.value(QStringLiteral("offerIdMap")).toObject();
+    QVERIFY(offerMap.value(QStringLiteral("-10")).toInt() > 0);
+
+    const auto storedOccasion = data::OccasionRepository(db).findById(newOccasionId);
+    QVERIFY(storedOccasion.has_value());
+    QCOMPARE(storedOccasion->name, QStringLiteral("مناسبة الهاتف"));
+
+    const auto storedOffers =
+        data::OccasionOfferRepository(db).findByOccasionId(newOccasionId);
+    QCOMPARE(storedOffers.size(), 1);
+    QCOMPARE(storedOffers.front().productId, m_productId);
+    QCOMPARE(storedOffers.front().offerPriceCents.value_or(0), 1500LL);
+
+    // A second push updates by the now-positive id instead of inserting again.
+    QJsonObject updated = occasion;
+    updated.insert(QStringLiteral("id"), newOccasionId);
+    updated.insert(QStringLiteral("name"), QStringLiteral("اسم محدّث"));
+    QJsonObject updateBody;
+    updateBody.insert(QStringLiteral("occasions"), QJsonArray{updated});
+    updateBody.insert(QStringLiteral("offers"), QJsonArray());
+    post(updateBody, &status);
+    QCOMPARE(status, 200);
+    const auto updatedStored = data::OccasionRepository(db).findById(newOccasionId);
+    QVERIFY(updatedStored.has_value());
+    QCOMPARE(updatedStored->name, QStringLiteral("اسم محدّث"));
+    QCOMPARE(data::OccasionRepository(db).findAll().size(), 1);
 }
 
 QTEST_GUILESS_MAIN(SyncServerTest)

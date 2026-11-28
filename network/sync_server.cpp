@@ -6,10 +6,15 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QSqlError>
+#include <QSqlQuery>
 #include <QTime>
+#include <QVariant>
 
 #include "sync_processor.h"
 #include "sync_protocol.h"
+#include "data/occasion_offer_repository.h"
+#include "data/occasion_repository.h"
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
@@ -33,6 +38,16 @@ QString textOrEmpty(const QString& value)
 QByteArray salesSignaturePayload(const QString& from, const QString& to)
 {
     return (from + QLatin1Char('|') + to).toUtf8();
+}
+
+// An offer's optional columns travel as null when they were never set, and as a
+// string number otherwise so a large cents amount never loses precision in JSON.
+QVariant optionalLongLong(const QJsonValue& value)
+{
+    if (value.isNull() || value.isUndefined()) {
+        return QVariant();
+    }
+    return QVariant::fromValue(value.toVariant().toLongLong());
 }
 
 } // namespace
@@ -221,6 +236,262 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObje
                        payload.insert(QStringLiteral("total"), array.size());
                        payload.insert(QStringLiteral("from"), from);
                        payload.insert(QStringLiteral("to"), to);
+                       responder.write(QJsonDocument(payload),
+                                       QHttpServerResponder::StatusCode::Ok);
+                   });
+
+    // /api/occasions — full snapshot of the PC's occasions and their offers.
+    // Read-only, authenticated with the same shared key /api/products uses. The
+    // phone mirrors this into its own tables so it can invent/apply offers while
+    // offline without a round trip.
+    m_server.route("/api/occasions",
+                   [this](const QHttpServerRequest& request, QHttpServerResponder&& responder) {
+                       const QByteArray key = request.value("X-Mahali-Key");
+                       if (key != m_hmacKey) {
+                           responder.write(QJsonDocument(),
+                                           QHttpServerResponder::StatusCode::Forbidden);
+                           return;
+                       }
+
+                       const QVector<core::Occasion> occasions =
+                           data::OccasionRepository(m_db).findAll();
+                       QJsonArray occasionArray;
+                       for (const core::Occasion& occasion : occasions) {
+                           QJsonObject obj;
+                           obj.insert(QStringLiteral("id"), occasion.id);
+                           obj.insert(QStringLiteral("name"), textOrEmpty(occasion.name));
+                           obj.insert(QStringLiteral("startsAt"), textOrEmpty(occasion.startsAt));
+                           obj.insert(QStringLiteral("endsAt"), textOrEmpty(occasion.endsAt));
+                           obj.insert(QStringLiteral("icon"), textOrEmpty(occasion.icon));
+                           obj.insert(QStringLiteral("active"), occasion.active);
+                           obj.insert(QStringLiteral("createdAt"), textOrEmpty(occasion.createdAt));
+                           obj.insert(QStringLiteral("themeKey"), textOrEmpty(occasion.themeKey));
+                           occasionArray.append(obj);
+                       }
+
+                       const QVector<core::OccasionOffer> offers =
+                           data::OccasionOfferRepository(m_db).findAll();
+                       QJsonArray offerArray;
+                       for (const core::OccasionOffer& offer : offers) {
+                           QJsonObject obj;
+                           obj.insert(QStringLiteral("id"), offer.id);
+                           obj.insert(QStringLiteral("occasionId"), offer.occasionId);
+                           obj.insert(QStringLiteral("productId"), offer.productId);
+                           obj.insert(QStringLiteral("offerPriceCents"),
+                                      offer.offerPriceCents.has_value()
+                                          ? QJsonValue(QString::number(*offer.offerPriceCents))
+                                          : QJsonValue(QJsonValue::Null));
+                           obj.insert(QStringLiteral("discountPercent"),
+                                      offer.discountPercent.has_value()
+                                          ? QJsonValue(QString::number(*offer.discountPercent))
+                                          : QJsonValue(QJsonValue::Null));
+                           obj.insert(QStringLiteral("bonusPieces"),
+                                      QJsonValue(QString::number(offer.bonusPieces)));
+                           offerArray.append(obj);
+                       }
+
+                       QJsonObject payload;
+                       payload.insert(QStringLiteral("occasions"), occasionArray);
+                       payload.insert(QStringLiteral("offers"), offerArray);
+                       responder.write(QJsonDocument(payload),
+                                       QHttpServerResponder::StatusCode::Ok);
+                   });
+
+    // /api/occasions/sync — the phone pushes its occasions and offers back. This
+    // is an additive upsert, never a replace: a row the PC has and the phone does
+    // not is left alone, so a stale phone snapshot cannot erase PC work. Rows
+    // with a positive id are updated in place; rows with an id <= 0 are new and
+    // get a fresh PC id, returned in the maps so the phone can adopt it. The phone
+    // must use distinct negative ids for its own rows so they never collide.
+    m_server.route("/api/occasions/sync",
+                   [this](const QHttpServerRequest& request, QHttpServerResponder&& responder) {
+                       const QByteArray body = request.body();
+                       const QByteArray signature =
+                           QByteArray::fromHex(request.value("X-Mahali-Signature"));
+                       if (signature
+                           != SyncProtocol::hmacSha256(body, m_hmacKey)) {
+                           responder.write(QJsonDocument(),
+                                           QHttpServerResponder::StatusCode::Forbidden);
+                           return;
+                       }
+
+                       const QJsonDocument doc = QJsonDocument::fromJson(body);
+                       if (!doc.isObject()) {
+                           responder.write(QJsonDocument(),
+                                           QHttpServerResponder::StatusCode::BadRequest);
+                           return;
+                       }
+                       const QJsonObject root = doc.object();
+                       const QJsonArray occasions = root.value(QStringLiteral("occasions")).toArray();
+                       const QJsonArray offers = root.value(QStringLiteral("offers")).toArray();
+
+                       if (!m_db.beginWriteTransaction()) {
+                           responder.write(QJsonDocument(),
+                                           QHttpServerResponder::StatusCode::InternalServerError);
+                           return;
+                       }
+
+                       QJsonObject occasionIdMap;
+                       QJsonObject offerIdMap;
+
+                       QSqlQuery upsertOccasion(m_db.handle());
+                       upsertOccasion.prepare(
+                           QStringLiteral("INSERT INTO occasions "
+                                          "(id, name, starts_at, ends_at, icon, active, created_at, theme_key) "
+                                          "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                                          "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
+                                          "starts_at = excluded.starts_at, ends_at = excluded.ends_at, "
+                                          "icon = excluded.icon, active = excluded.active, "
+                                          "created_at = excluded.created_at, theme_key = excluded.theme_key"));
+                       QSqlQuery insertOccasion(m_db.handle());
+                       insertOccasion.prepare(
+                           QStringLiteral("INSERT INTO occasions "
+                                          "(name, starts_at, ends_at, icon, active, created_at, theme_key) "
+                                          "VALUES (?, ?, ?, ?, ?, ?, ?)"));
+
+                       for (const QJsonValue& value : occasions) {
+                           const QJsonObject obj = value.toObject();
+                           const int oldId = obj.value(QStringLiteral("id")).toInt();
+                           const QString name = textOrEmpty(obj.value(QStringLiteral("name")).toString());
+                           const QString startsAt =
+                               textOrEmpty(obj.value(QStringLiteral("startsAt")).toString());
+                           const QString endsAt =
+                               textOrEmpty(obj.value(QStringLiteral("endsAt")).toString());
+                           const QString icon = textOrEmpty(obj.value(QStringLiteral("icon")).toString());
+                           const bool active = obj.value(QStringLiteral("active")).toBool(true);
+                           const QString createdAt =
+                               textOrEmpty(obj.value(QStringLiteral("createdAt")).toString());
+                           const QString themeKey =
+                               textOrEmpty(obj.value(QStringLiteral("themeKey")).toString());
+
+                           if (oldId > 0) {
+                               upsertOccasion.addBindValue(oldId);
+                               upsertOccasion.addBindValue(name);
+                               upsertOccasion.addBindValue(startsAt);
+                               upsertOccasion.addBindValue(endsAt);
+                               upsertOccasion.addBindValue(icon);
+                               upsertOccasion.addBindValue(active ? 1 : 0);
+                               upsertOccasion.addBindValue(createdAt);
+                               upsertOccasion.addBindValue(themeKey);
+                               if (!upsertOccasion.exec()) {
+                                   m_db.rollback();
+                                   responder.write(QJsonDocument(),
+                                                   QHttpServerResponder::StatusCode::BadRequest);
+                                   return;
+                               }
+                           } else {
+                               insertOccasion.addBindValue(name);
+                               insertOccasion.addBindValue(startsAt);
+                               insertOccasion.addBindValue(endsAt);
+                               insertOccasion.addBindValue(icon);
+                               insertOccasion.addBindValue(active ? 1 : 0);
+                               insertOccasion.addBindValue(createdAt);
+                               insertOccasion.addBindValue(themeKey);
+                               if (!insertOccasion.exec()) {
+                                   m_db.rollback();
+                                   responder.write(QJsonDocument(),
+                                                   QHttpServerResponder::StatusCode::BadRequest);
+                                   return;
+                               }
+                               const int newId = insertOccasion.lastInsertId().toInt();
+                               if (oldId != 0) {
+                                   occasionIdMap.insert(QString::number(oldId), newId);
+                               }
+                           }
+                       }
+
+                       QSqlQuery upsertOffer(m_db.handle());
+                       upsertOffer.prepare(
+                           QStringLiteral("INSERT INTO occasion_offers "
+                                          "(id, occasion_id, product_id, offer_price_cents, "
+                                          "discount_percent, bonus_pieces) "
+                                          "VALUES (?, ?, ?, ?, ?, ?) "
+                                          "ON CONFLICT(id) DO UPDATE SET occasion_id = excluded.occasion_id, "
+                                          "product_id = excluded.product_id, "
+                                          "offer_price_cents = excluded.offer_price_cents, "
+                                          "discount_percent = excluded.discount_percent, "
+                                          "bonus_pieces = excluded.bonus_pieces"));
+                       QSqlQuery insertOffer(m_db.handle());
+                       insertOffer.prepare(
+                           QStringLiteral("INSERT INTO occasion_offers "
+                                          "(occasion_id, product_id, offer_price_cents, "
+                                          "discount_percent, bonus_pieces) "
+                                          "VALUES (?, ?, ?, ?, ?)"));
+
+                       for (const QJsonValue& value : offers) {
+                           const QJsonObject obj = value.toObject();
+                           const int oldId = obj.value(QStringLiteral("id")).toInt();
+                           int occasionId = obj.value(QStringLiteral("occasionId"))
+                                                .toVariant()
+                                                .toInt();
+                           if (occasionId <= 0) {
+                               const auto mapped = occasionIdMap.constFind(QString::number(occasionId));
+                               if (mapped == occasionIdMap.constEnd()) {
+                                   m_db.rollback();
+                                   responder.write(QJsonDocument(),
+                                                   QHttpServerResponder::StatusCode::BadRequest);
+                                   return;
+                               }
+                               occasionId = mapped->toInt();
+                           }
+                           const int productId = obj.value(QStringLiteral("productId")).toInt();
+                           if (occasionId <= 0 || productId <= 0) {
+                               m_db.rollback();
+                               responder.write(QJsonDocument(),
+                                               QHttpServerResponder::StatusCode::BadRequest);
+                               return;
+                           }
+                           const QVariant offerPrice =
+                               optionalLongLong(obj.value(QStringLiteral("offerPriceCents")));
+                           const QVariant discount =
+                               optionalLongLong(obj.value(QStringLiteral("discountPercent")));
+                           const QVariant bonus =
+                               optionalLongLong(obj.value(QStringLiteral("bonusPieces")));
+
+                           if (oldId > 0) {
+                               upsertOffer.addBindValue(oldId);
+                               upsertOffer.addBindValue(occasionId);
+                               upsertOffer.addBindValue(productId);
+                               upsertOffer.addBindValue(offerPrice);
+                               upsertOffer.addBindValue(discount);
+                               upsertOffer.addBindValue(bonus);
+                               if (!upsertOffer.exec()) {
+                                   m_db.rollback();
+                                   responder.write(QJsonDocument(),
+                                                   QHttpServerResponder::StatusCode::BadRequest);
+                                   return;
+                               }
+                           } else {
+                               insertOffer.addBindValue(occasionId);
+                               insertOffer.addBindValue(productId);
+                               insertOffer.addBindValue(offerPrice);
+                               insertOffer.addBindValue(discount);
+                               insertOffer.addBindValue(bonus);
+                               if (!insertOffer.exec()) {
+                                   m_db.rollback();
+                                   responder.write(QJsonDocument(),
+                                                   QHttpServerResponder::StatusCode::BadRequest);
+                                   return;
+                               }
+                               if (oldId != 0) {
+                                   offerIdMap.insert(QString::number(oldId),
+                                                     insertOffer.lastInsertId().toInt());
+                               }
+                           }
+                       }
+
+                       if (!m_db.commit()) {
+                           responder.write(QJsonDocument(),
+                                           QHttpServerResponder::StatusCode::InternalServerError);
+                           return;
+                       }
+
+                       QJsonObject payload;
+                       payload.insert(QStringLiteral("ok"), true);
+                       payload.insert(QStringLiteral("occasionIdMap"), occasionIdMap);
+                       payload.insert(QStringLiteral("offerIdMap"), offerIdMap);
+                       payload.insert(QStringLiteral("occasions"), occasions.size());
+                       payload.insert(QStringLiteral("offers"), offers.size());
                        responder.write(QJsonDocument(payload),
                                        QHttpServerResponder::StatusCode::Ok);
                    });

@@ -25,6 +25,8 @@
 #include "data/database.h"
 #include "data/device_identity.h"
 #include "data/device_ledger_service.h"
+#include "data/occasion_offer_repository.h"
+#include "data/occasion_repository.h"
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
@@ -81,6 +83,16 @@ QVariant optionalText(const QJsonValue& value)
     return text.trimmed().isEmpty() ? QVariant{} : QVariant{text};
 }
 
+// Mirrors the server's optionalLongLong: a missing offer column stays SQL NULL
+// rather than becoming a zero that would read as "free" or "0%".
+QVariant optionalLongLong(const QJsonValue& value)
+{
+    if (value.isNull() || value.isUndefined()) {
+        return QVariant();
+    }
+    return QVariant::fromValue(value.toVariant().toLongLong());
+}
+
 } // namespace
 
 AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
@@ -94,6 +106,7 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     m_deviceId = app::data::DeviceIdentity::ensure(m_db);
     refreshPendingCount();
     refreshLocalSales();
+    refreshOccasions();
 
     // A drained queue is always safe to retry: the server's applied_ops journal
     // makes the same opId idempotent. Anything that was pending when the app was
@@ -472,6 +485,151 @@ QVariantList AndroidBackend::saleItems(int saleId) const
     return rows;
 }
 
+void AndroidBackend::refreshOccasions()
+{
+    QVariantList occasions;
+    const QVector<app::core::Occasion> rows =
+        app::data::OccasionRepository(m_db).findAll();
+    for (const app::core::Occasion& occasion : rows) {
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), occasion.id);
+        row.insert(QStringLiteral("name"), occasion.name);
+        row.insert(QStringLiteral("startsAt"), occasion.startsAt);
+        row.insert(QStringLiteral("endsAt"), occasion.endsAt);
+        row.insert(QStringLiteral("icon"), occasion.icon);
+        row.insert(QStringLiteral("active"), occasion.active);
+        row.insert(QStringLiteral("createdAt"), occasion.createdAt);
+        row.insert(QStringLiteral("themeKey"), occasion.themeKey);
+        occasions.append(row);
+    }
+
+    QVariantList offers;
+    app::data::ProductRepository products(m_db);
+    const QVector<app::core::OccasionOffer> offerRows =
+        app::data::OccasionOfferRepository(m_db).findAll();
+    for (const app::core::OccasionOffer& offer : offerRows) {
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), offer.id);
+        row.insert(QStringLiteral("occasionId"), offer.occasionId);
+        row.insert(QStringLiteral("productId"), offer.productId);
+        row.insert(QStringLiteral("offerPriceCents"),
+                   offer.offerPriceCents.has_value()
+                       ? QVariant::fromValue(*offer.offerPriceCents)
+                       : QVariant());
+        row.insert(QStringLiteral("discountPercent"),
+                   offer.discountPercent.has_value()
+                       ? QVariant::fromValue(*offer.discountPercent)
+                       : QVariant());
+        row.insert(QStringLiteral("bonusPieces"), QVariant::fromValue(offer.bonusPieces));
+        QString name = QStringLiteral("#%1").arg(offer.productId);
+        if (const auto product = products.findById(offer.productId)) {
+            name = product->name;
+        }
+        row.insert(QStringLiteral("productName"), name);
+        offers.append(row);
+    }
+
+    m_occasions = occasions;
+    m_occasionOffers = offers;
+    emit occasionsChanged();
+}
+
+void AndroidBackend::syncOccasions()
+{
+    if (m_serverUrl.isEmpty() || m_syncKey.isEmpty()) {
+        return;
+    }
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    QUrl url(normalizedBase(m_serverUrl) + QStringLiteral("/api/occasions"));
+    QNetworkRequest request(url);
+    request.setRawHeader("X-Mahali-Key", m_syncKey.toUtf8());
+    QNetworkReply* reply = manager->get(request);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, manager]() {
+        reply->deleteLater();
+        manager->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            return;
+        }
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        if (!doc.isObject()) {
+            return;
+        }
+
+        const QJsonArray occasions =
+            doc.object().value(QStringLiteral("occasions")).toArray();
+        const QJsonArray offers = doc.object().value(QStringLiteral("offers")).toArray();
+
+        if (!m_db.beginWriteTransaction()) {
+            return;
+        }
+
+        // Upsert, never replace: a phone-created occasion that the PC does not
+        // know yet must not be wiped by the next catalog pull.
+        QSqlQuery upsertOccasion(m_db.handle());
+        upsertOccasion.prepare(
+            QStringLiteral("INSERT INTO occasions "
+                           "(id, name, starts_at, ends_at, icon, active, created_at, theme_key) "
+                           "VALUES (?, ?, ?, ?, ?, ?, ?, ?) "
+                           "ON CONFLICT(id) DO UPDATE SET name = excluded.name, "
+                           "starts_at = excluded.starts_at, ends_at = excluded.ends_at, "
+                           "icon = excluded.icon, active = excluded.active, "
+                           "created_at = excluded.created_at, theme_key = excluded.theme_key"));
+        for (const QJsonValue& value : occasions) {
+            const QJsonObject obj = value.toObject();
+            upsertOccasion.addBindValue(obj.value(QStringLiteral("id")).toInt());
+            upsertOccasion.addBindValue(textOrEmpty(obj.value(QStringLiteral("name"))));
+            upsertOccasion.addBindValue(textOrEmpty(obj.value(QStringLiteral("startsAt"))));
+            upsertOccasion.addBindValue(textOrEmpty(obj.value(QStringLiteral("endsAt"))));
+            upsertOccasion.addBindValue(textOrEmpty(obj.value(QStringLiteral("icon"))));
+            upsertOccasion.addBindValue(obj.value(QStringLiteral("active")).toBool(true) ? 1 : 0);
+            upsertOccasion.addBindValue(textOrEmpty(obj.value(QStringLiteral("createdAt"))));
+            upsertOccasion.addBindValue(textOrEmpty(obj.value(QStringLiteral("themeKey"))));
+            if (!upsertOccasion.exec()) {
+                m_db.rollback();
+                setLastError(upsertOccasion.lastError().text());
+                return;
+            }
+        }
+
+        QSqlQuery upsertOffer(m_db.handle());
+        upsertOffer.prepare(
+            QStringLiteral("INSERT INTO occasion_offers "
+                           "(id, occasion_id, product_id, offer_price_cents, "
+                           "discount_percent, bonus_pieces) "
+                           "VALUES (?, ?, ?, ?, ?, ?) "
+                           "ON CONFLICT(id) DO UPDATE SET occasion_id = excluded.occasion_id, "
+                           "product_id = excluded.product_id, "
+                           "offer_price_cents = excluded.offer_price_cents, "
+                           "discount_percent = excluded.discount_percent, "
+                           "bonus_pieces = excluded.bonus_pieces"));
+        for (const QJsonValue& value : offers) {
+            const QJsonObject obj = value.toObject();
+            upsertOffer.addBindValue(obj.value(QStringLiteral("id")).toInt());
+            upsertOffer.addBindValue(obj.value(QStringLiteral("occasionId")).toInt());
+            upsertOffer.addBindValue(obj.value(QStringLiteral("productId")).toInt());
+            upsertOffer.addBindValue(optionalLongLong(obj.value(QStringLiteral("offerPriceCents"))));
+            upsertOffer.addBindValue(optionalLongLong(obj.value(QStringLiteral("discountPercent"))));
+            upsertOffer.addBindValue(optionalLongLong(obj.value(QStringLiteral("bonusPieces"))));
+            if (!upsertOffer.exec()) {
+                m_db.rollback();
+                setLastError(upsertOffer.lastError().text());
+                return;
+            }
+        }
+
+        if (!m_db.commit()) {
+            setLastError(m_db.lastError());
+            return;
+        }
+        refreshOccasions();
+    });
+}
+
 void AndroidBackend::testConnection()
 {
     if (m_connectionTesting) {
@@ -521,6 +679,7 @@ void AndroidBackend::syncNow()
 {
     flushOutbox();
     syncProducts();
+    syncOccasions();
 }
 
 void AndroidBackend::syncProducts()

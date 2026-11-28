@@ -28,6 +28,8 @@ class AndroidBackend : public QObject
     Q_PROPERTY(QVariantList localSales READ localSales NOTIFY localSalesChanged)
     Q_PROPERTY(QVariantList storeSales READ storeSales NOTIFY storeSalesChanged)
     Q_PROPERTY(bool loadingStoreSales READ loadingStoreSales NOTIFY loadingStoreSalesChanged)
+    Q_PROPERTY(QVariantList occasions READ occasions NOTIFY occasionsChanged)
+    Q_PROPERTY(QVariantList occasionOffers READ occasionOffers NOTIFY occasionsChanged)
 
 public:
     explicit AndroidBackend(app::data::Database& db, QObject* parent = nullptr);
@@ -48,6 +50,9 @@ public:
     QVariantList localSales() const { return m_localSales; }
     QVariantList storeSales() const { return m_storeSales; }
     bool loadingStoreSales() const { return m_loadingStoreSales; }
+
+    QVariantList occasions() const { return m_occasions; }
+    QVariantList occasionOffers() const { return m_occasionOffers; }
 
     // Each setter writes the value through to the settings table immediately,
     // so it survives a restart without a separate "save" step.
@@ -81,6 +86,14 @@ public:
     // them; an empty list means "header only", not "nothing was sold".
     Q_INVOKABLE QVariantList saleItems(int saleId) const;
 
+    // Rebuilds the occasion/offer lists from the phone's own tables.
+    Q_INVOKABLE void refreshOccasions();
+
+    // Pulls the PC's occasions and offers and upserts them into the phone's
+    // tables. Upsert, not replace: a locally created row the PC does not know
+    // yet must survive the next catalog sync. Uses the stored key like products.
+    Q_INVOKABLE void syncOccasions();
+
     // Records the sale locally and in the outbox in one transaction, then
     // returns immediately. The network flush is deferred, so this returns true
     // for "saved locally", not "the PC has accepted it". totalAmount is kept
@@ -106,6 +119,7 @@ signals:
     void localSalesChanged();
     void storeSalesChanged();
     void loadingStoreSalesChanged();
+    void occasionsChanged();
 
 private:
     void setLastError(const QString& error);
@@ -124,6 +138,8 @@ private:
     QString m_lastConnectionTest;
     QVariantList m_localSales;
     QVariantList m_storeSales;
+    QVariantList m_occasions;
+    QVariantList m_occasionOffers;
     int m_pendingCount = 0;
     bool m_loadingStoreSales = false;
     bool m_syncing = false;

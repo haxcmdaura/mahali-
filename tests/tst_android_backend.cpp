@@ -16,6 +16,8 @@
 #include "data/applied_op_repository.h"
 #include "data/cash_session_repository.h"
 #include "data/database.h"
+#include "data/occasion_offer_repository.h"
+#include "data/occasion_repository.h"
 #include "data/product_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
@@ -146,6 +148,8 @@ private slots:
     void fetch_store_sales_requires_connection();
     void fetch_store_sales_loads_from_server();
     void sale_items_returns_empty_for_foreign_sale();
+    void sync_occasions_populates_phone();
+    void occasions_persist_across_restart();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -940,6 +944,92 @@ void AndroidBackendTest::sale_items_returns_empty_for_foreign_sale()
     // A header that exists on the PC but whose lines never reached this phone:
     // empty means "lines unavailable", which the dialog explains.
     QVERIFY(backend.saleItems(424242).isEmpty());
+}
+
+// The phone mirrors the PC's occasions and offers into its own tables, and the
+// QML properties read back from those tables (not from the in-memory response).
+void AndroidBackendTest::sync_occasions_populates_phone()
+{
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    const int productId = seedProduct(serverDb, QStringLiteral("OCC-1"), 10);
+    QVERIFY(productId > 0);
+
+    core::Occasion occasion;
+    occasion.name = QStringLiteral("رمضان");
+    occasion.startsAt = QStringLiteral("2026-02-17T00:00:00.000");
+    occasion.endsAt = QStringLiteral("2026-03-18T23:59:59.999");
+    occasion.icon = QStringLiteral("🌙");
+    occasion.active = true;
+    occasion.createdAt = QStringLiteral("2026-01-01T00:00:00.000");
+    occasion.themeKey = QStringLiteral("ramadan");
+    const int occasionId = data::OccasionRepository(serverDb).insert(occasion);
+    QVERIFY(occasionId > 0);
+
+    core::OccasionOffer offer;
+    offer.occasionId = occasionId;
+    offer.productId = productId;
+    offer.discountPercent = 20;
+    offer.bonusPieces = 1;
+    QVERIFY(data::OccasionOfferRepository(serverDb).insert(offer) > 0);
+
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, port));
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+
+    QSignalSpy spy(&backend, &AndroidBackend::occasionsChanged);
+    backend.syncOccasions();
+    QVERIFY(spy.wait(5000));
+
+    const auto storedOccasions = data::OccasionRepository(phoneDb).findAll();
+    QCOMPARE(storedOccasions.size(), 1);
+    QCOMPARE(storedOccasions.front().name, QStringLiteral("رمضان"));
+
+    const auto storedOffers = data::OccasionOfferRepository(phoneDb).findAll();
+    QCOMPARE(storedOffers.size(), 1);
+    QCOMPARE(storedOffers.front().occasionId, occasionId);
+    QCOMPARE(storedOffers.front().productId, productId);
+    QCOMPARE(storedOffers.front().discountPercent.value_or(0), 20LL);
+
+    QCOMPARE(backend.occasions().size(), 1);
+    QCOMPARE(backend.occasionOffers().size(), 1);
+    const QVariantMap offerRow = backend.occasionOffers().front().toMap();
+    QVERIFY(!offerRow.value(QStringLiteral("productName")).toString().isEmpty());
+}
+
+void AndroidBackendTest::occasions_persist_across_restart()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString path = dir.filePath(QStringLiteral("phone.sqlite"));
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        core::Occasion occasion;
+        occasion.name = QStringLiteral("عيد");
+        occasion.startsAt = QStringLiteral("2026-03-20T00:00:00.000");
+        occasion.endsAt = QStringLiteral("2026-03-22T23:59:59.999");
+        occasion.createdAt = QStringLiteral("2026-03-01T00:00:00.000");
+        QVERIFY(data::OccasionRepository(phoneDb).insert(occasion) > 0);
+
+        AndroidBackend backend(phoneDb);
+        QCOMPARE(backend.occasions().size(), 1);
+    }
+    {
+        data::Database phoneDb(path, data::DatabaseMode::Device);
+        AndroidBackend reopened(phoneDb);
+        QCOMPARE(reopened.occasions().size(), 1);
+        QCOMPARE(reopened.occasions().front().toMap().value(QStringLiteral("name")).toString(),
+                 QStringLiteral("عيد"));
+    }
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)

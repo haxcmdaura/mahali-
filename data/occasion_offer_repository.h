@@ -15,6 +15,7 @@ public:
 
     std::optional<core::OccasionOffer> findByOccasionAndProduct(int occasionId, int productId) const;
     QVector<core::OccasionOffer> findByOccasionId(int occasionId) const;
+    QVector<core::OccasionOffer> findAll() const;
     int insert(const core::OccasionOffer& offer);
     bool remove(int id);
 

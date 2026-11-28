@@ -69,6 +69,22 @@ QVector<core::OccasionOffer> OccasionOfferRepository::findByOccasionId(int occas
     return offers;
 }
 
+QVector<core::OccasionOffer> OccasionOfferRepository::findAll() const
+{
+    QVector<core::OccasionOffer> offers;
+    QSqlQuery query(m_db.handle());
+    query.prepare(QStringLiteral("SELECT %1 FROM occasion_offers ORDER BY occasion_id, product_id")
+                      .arg(QLatin1StringView(kOccasionOfferColumns)));
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(), QStringLiteral("OccasionOfferRepository::findAll"));
+        return offers;
+    }
+    while (query.next()) {
+        offers.push_back(offerFromQuery(query));
+    }
+    return offers;
+}
+
 int OccasionOfferRepository::insert(const core::OccasionOffer& offer)
 {
     QSqlQuery query(m_db.handle());
