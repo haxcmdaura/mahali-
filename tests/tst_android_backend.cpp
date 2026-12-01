@@ -1,14 +1,20 @@
 #include <QtTest/QtTest>
 
 #include <QDate>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QHostAddress>
 #include <QHttpServer>
 #include <QHttpServerResponder>
+#include <QImage>
+#include <QImageReader>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
 #include <QSignalSpy>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QTcpServer>
 #include <QTemporaryDir>
 
@@ -23,6 +29,7 @@
 #include "data/sale_repository.h"
 #include "data/setting_repository.h"
 #include "data/stock_movement_repository.h"
+#include "data/supplier_invoice_repository.h"
 #include "data/sync_outbox_repository.h"
 #include "network/sync_protocol.h"
 #include "network/sync_server.h"
@@ -155,6 +162,9 @@ private slots:
     void sale_applies_offer_discount();
     void toggling_mode_updates_occasion_service();
     void sync_pulls_mode_and_active_from_pc();
+    void supplier_invoice_saved_locally();
+    void supplier_invoice_upload_pending_on_no_endpoint();
+    void supplier_invoice_upload_marks_uploaded_on_success();
 };
 
 // The desktop stores "no barcode" as SQL NULL because products.barcode is
@@ -1185,6 +1195,160 @@ void AndroidBackendTest::sync_pulls_mode_and_active_from_pc()
 
     QCOMPARE(backend.occasionMode(), QStringLiteral("manual"));
     QCOMPARE(backend.currentOccasion().value(QStringLiteral("id")).toInt(), occasionId);
+}
+
+void AndroidBackendTest::supplier_invoice_saved_locally()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString source = dir.filePath(QStringLiteral("capture.png"));
+    QImage image(2000, 1000, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QVERIFY(image.save(source, "PNG"));
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+
+    const QString uuid = backend.saveSupplierInvoicePhoto(source);
+    QVERIFY2(!uuid.isEmpty(), qPrintable(backend.lastError()));
+
+    const auto rows = data::SupplierInvoiceRepository(phoneDb).findAll();
+    QCOMPARE(rows.size(), 1);
+    QCOMPARE(rows.front().uuid, uuid);
+    QCOMPARE(rows.front().status, QStringLiteral("pending"));
+    // Stored relative to the invoice folder so a copied app-data folder survives.
+    QCOMPARE(rows.front().localPath, uuid + QStringLiteral(".jpg"));
+
+    const QString storedPath =
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+            .filePath(QStringLiteral("supplier_invoices/") + rows.front().localPath);
+    QVERIFY(QFileInfo::exists(storedPath));
+
+    QImageReader reader(storedPath);
+    const QImage stored = reader.read();
+    QVERIFY(!stored.isNull());
+    QCOMPARE(stored.width(), 1600);
+    QCOMPARE(stored.height(), 800);
+
+    QFile::remove(storedPath);
+}
+
+void AndroidBackendTest::supplier_invoice_upload_pending_on_no_endpoint()
+{
+    QStandardPaths::setTestModeEnabled(true);
+    const quint16 port = freePort();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString source = dir.filePath(QStringLiteral("capture.png"));
+    QImage image(800, 600, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QVERIFY(image.save(source, "PNG"));
+
+    // A server that answers but has no /api/supplier_invoices route: this is
+    // the "PC has not shipped the endpoint yet" case the phone must survive.
+    // Phase 5.2 added the route to SyncServer, so this test now uses a bare
+    // QHttpServer instead of a real SyncServer to keep the 404 scenario.
+    QHttpServer server;
+    QVERIFY(server.listen(QHostAddress::LocalHost, port));
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    const QString uuid = backend.saveSupplierInvoicePhoto(source);
+    QVERIFY2(!uuid.isEmpty(), qPrintable(backend.lastError()));
+
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    QSignalSpy finished(&backend, &AndroidBackend::supplierInvoiceUploadFinished);
+    backend.uploadSupplierInvoice(uuid);
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.count(), 1);
+
+    const QList<QVariant> args = finished.takeFirst();
+    QCOMPARE(args.at(0).toString(), uuid);
+    QCOMPARE(args.at(1).toString(), QStringLiteral("pending"));
+
+    const auto stored = data::SupplierInvoiceRepository(phoneDb).findByUuid(uuid);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->status, QStringLiteral("pending"));
+    QVERIFY(backend.lastError().contains(QStringLiteral("En attente du PC")));
+
+    QFile::remove(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+            .filePath(QStringLiteral("supplier_invoices/") + stored->localPath));
+}
+
+// The contract the PC endpoint must honour: JSON with uuid, imageBase64 and
+// createdAt, signed over the exact body with the stored sync key. A 200 moves
+// the local row to uploaded.
+void AndroidBackendTest::supplier_invoice_upload_marks_uploaded_on_success()
+{
+    QStandardPaths::setTestModeEnabled(true);
+
+    QByteArray receivedBody;
+    QByteArray receivedSignature;
+    bool signatureOk = false;
+
+    QHttpServer fake;
+    fake.route(QStringLiteral("/api/supplier_invoices"),
+               [&](const QHttpServerRequest& request, QHttpServerResponder&& responder) {
+                   receivedBody = request.body();
+                   receivedSignature = request.value("X-Mahali-Signature");
+                   signatureOk = receivedSignature
+                       == network::SyncProtocol::hmacSha256(
+                              receivedBody, QByteArrayLiteral("key"))
+                              .toHex();
+
+                   QJsonObject payload;
+                   payload.insert(QStringLiteral("ok"), true);
+                   responder.write(QJsonDocument(payload),
+                                   QHttpServerResponder::StatusCode::Ok);
+               });
+    QVERIFY(fake.listen(QHostAddress::LocalHost, 0));
+    const quint16 port = fake.serverPorts().isEmpty() ? 0 : fake.serverPorts().first();
+    QVERIFY(port != 0);
+
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+    const QString source = dir.filePath(QStringLiteral("capture.png"));
+    QImage image(640, 480, QImage::Format_RGB32);
+    image.fill(Qt::white);
+    QVERIFY(image.save(source, "PNG"));
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    const QString uuid = backend.saveSupplierInvoicePhoto(source);
+    QVERIFY2(!uuid.isEmpty(), qPrintable(backend.lastError()));
+
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    QSignalSpy finished(&backend, &AndroidBackend::supplierInvoiceUploadFinished);
+    backend.uploadSupplierInvoice(uuid);
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.count(), 1);
+    QCOMPARE(finished.takeFirst().at(1).toString(), QStringLiteral("uploaded"));
+
+    QVERIFY(signatureOk);
+
+    const QJsonObject sent = QJsonDocument::fromJson(receivedBody).object();
+    QCOMPARE(sent.value(QStringLiteral("uuid")).toString(), uuid);
+    QVERIFY(!sent.value(QStringLiteral("createdAt")).toString().isEmpty());
+    const QByteArray sentImage = QByteArray::fromBase64(
+        sent.value(QStringLiteral("imageBase64")).toString().toLatin1());
+    QVERIFY(!sentImage.isEmpty());
+    QCOMPARE(static_cast<unsigned char>(sentImage.at(0)), 0xff);
+    QCOMPARE(static_cast<unsigned char>(sentImage.at(1)), 0xd8);
+
+    const auto stored = data::SupplierInvoiceRepository(phoneDb).findByUuid(uuid);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->status, QStringLiteral("uploaded"));
+
+    QFile::remove(
+        QDir(QStandardPaths::writableLocation(QStandardPaths::AppDataLocation))
+            .filePath(QStringLiteral("supplier_invoices/") + stored->localPath));
 }
 
 QTEST_GUILESS_MAIN(AndroidBackendTest)

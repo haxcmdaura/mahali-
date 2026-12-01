@@ -26,6 +26,8 @@ ApplicationWindow {
 
         OccasionsPage {}
 
+        SupplierInvoicePage {}
+
         SettingsPage {}
     }
 
@@ -47,6 +49,10 @@ ApplicationWindow {
 
         TabButton {
             text: qsTr("Occasions")
+        }
+
+        TabButton {
+            text: qsTr("Achats")
         }
 
         TabButton {

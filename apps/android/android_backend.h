@@ -4,6 +4,8 @@
 #include <QString>
 #include <QVariant>
 
+class QImage;
+
 namespace app::data {
 class Database;
 }
@@ -23,6 +25,10 @@ class AndroidBackend : public QObject
     Q_PROPERTY(QString deviceId READ deviceId NOTIFY connectionChanged)
     Q_PROPERTY(QString deviceName READ deviceName WRITE setDeviceName NOTIFY connectionChanged)
     Q_PROPERTY(QString appVersion READ appVersion CONSTANT)
+    // Qt 6.5.3's Android still-capture callback crashes when the camera HAL
+    // omits CONTROL_AF_STATE. The null check landed in 6.5.5 and 6.6.2; QML
+    // uses this to choose the safe preview-frame capture path on older builds.
+    Q_PROPERTY(bool stillCaptureSafe READ stillCaptureSafe CONSTANT)
     Q_PROPERTY(bool connectionTesting READ connectionTesting NOTIFY connectionTestingChanged)
     Q_PROPERTY(QString lastConnectionTest READ lastConnectionTest NOTIFY lastConnectionTestChanged)
     Q_PROPERTY(QVariantList localSales READ localSales NOTIFY localSalesChanged)
@@ -32,6 +38,7 @@ class AndroidBackend : public QObject
     Q_PROPERTY(QVariantList occasionOffers READ occasionOffers NOTIFY occasionsChanged)
     Q_PROPERTY(QVariantMap currentOccasion READ currentOccasion NOTIFY occasionsChanged)
     Q_PROPERTY(QString occasionMode READ occasionMode NOTIFY occasionsChanged)
+    Q_PROPERTY(QVariantList supplierInvoices READ supplierInvoices NOTIFY supplierInvoicesChanged)
 
 public:
     explicit AndroidBackend(app::data::Database& db, QObject* parent = nullptr);
@@ -46,6 +53,7 @@ public:
     QString deviceId() const { return m_deviceId; }
     QString deviceName() const { return m_deviceName; }
     QString appVersion() const;
+    bool stillCaptureSafe() const;
     bool connectionTesting() const { return m_connectionTesting; }
     QString lastConnectionTest() const { return m_lastConnectionTest; }
 
@@ -57,6 +65,8 @@ public:
     QVariantList occasionOffers() const { return m_occasionOffers; }
     QVariantMap currentOccasion() const;
     QString occasionMode() const;
+
+    QVariantList supplierInvoices() const { return m_supplierInvoices; }
 
     // Each setter writes the value through to the settings table immediately,
     // so it survives a restart without a separate "save" step.
@@ -89,6 +99,17 @@ public:
     // on another device those lines only exist here if the phone already has
     // them; an empty list means "header only", not "nothing was sold".
     Q_INVOKABLE QVariantList saleItems(int saleId) const;
+
+    Q_INVOKABLE void refreshSupplierInvoices();
+    Q_INVOKABLE QString supplierInvoiceCapturePath();
+    Q_INVOKABLE QString saveSupplierInvoicePhoto(const QString& sourcePath);
+    // Qt < 6.5.5 fallback: grab the latest preview frame instead of calling
+    // ImageCapture.captureToFile(), whose Android AF callback can abort the app.
+    // videoSink is the VideoOutput.videoSink object.
+    Q_INVOKABLE QString saveSupplierInvoiceFrame(QObject* videoSink);
+    Q_INVOKABLE void uploadSupplierInvoice(const QString& uuid);
+    Q_INVOKABLE void uploadPendingSupplierInvoices();
+    Q_INVOKABLE void requestCameraPermission();
 
     // Rebuilds the occasion/offer lists from the phone's own tables.
     Q_INVOKABLE void refreshOccasions();
@@ -150,9 +171,13 @@ signals:
     void storeSalesChanged();
     void loadingStoreSalesChanged();
     void occasionsChanged();
+    void supplierInvoicesChanged();
+    void supplierInvoiceUploadFinished(const QString& uuid, const QString& status);
+    void cameraPermissionGranted(bool granted);
 
 private:
     void setLastError(const QString& error);
+    QString saveSupplierInvoiceImage(const QImage& image);
     void setSyncing(bool syncing);
     void refreshPendingCount();
     void loadStoredConnection();
@@ -170,6 +195,7 @@ private:
     QVariantList m_storeSales;
     QVariantList m_occasions;
     QVariantList m_occasionOffers;
+    QVariantList m_supplierInvoices;
     int m_pendingCount = 0;
     bool m_loadingStoreSales = false;
     bool m_syncing = false;

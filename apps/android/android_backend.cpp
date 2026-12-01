@@ -1,8 +1,15 @@
 #include "android_backend.h"
 
+#include <QCoreApplication>
 #include <QDate>
 #include <QDateTime>
 #include <QDebug>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
+#include <QImage>
+#include <QImageReader>
+#include <QImageWriter>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -12,13 +19,24 @@
 #include <QNetworkRequest>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
+#include <QUuid>
 
 #include <cmath>
 #include <map>
 #include <vector>
+
+#if defined(Q_OS_ANDROID) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+#include <QPermissions>
+#endif
+
+#if defined(Q_OS_ANDROID)
+#include <QVideoFrame>
+#include <QVideoSink>
+#endif
 
 #include "core/sale.h"
 #include "core/sale_item.h"
@@ -32,6 +50,7 @@
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
 #include "data/setting_repository.h"
+#include "data/supplier_invoice_repository.h"
 #include "data/sync_outbox_repository.h"
 #include "network/sync_client.h"
 #include "network/sync_coordinator.h"
@@ -112,6 +131,46 @@ QUrl syncEndpoint(const QString& base)
     return QUrl(normalizedBase(base) + QStringLiteral("/api/sync"));
 }
 
+QUrl supplierInvoiceEndpoint(const QString& base)
+{
+    return QUrl(normalizedBase(base) + QStringLiteral("/api/supplier_invoices"));
+}
+
+QString supplierInvoiceDirectory()
+{
+    const QString root =
+        QStandardPaths::writableLocation(QStandardPaths::AppDataLocation);
+    return QDir(root).filePath(QStringLiteral("supplier_invoices"));
+}
+
+QString supplierInvoiceCaptureDirectory()
+{
+    const QString root =
+        QStandardPaths::writableLocation(QStandardPaths::CacheLocation);
+    return QDir(root).filePath(QStringLiteral("supplier_invoice_captures"));
+}
+
+QString localPathFromInput(const QString& input)
+{
+    if (input.startsWith(QStringLiteral("file:"), Qt::CaseInsensitive)) {
+        return QUrl(input).toLocalFile();
+    }
+    return input;
+}
+
+// Stored paths are relative to the invoice folder so a copied app-data
+// directory stays valid; rows written by older builds may hold an absolute path.
+QString resolveSupplierInvoicePath(const QString& storedPath)
+{
+    if (storedPath.isEmpty()) {
+        return storedPath;
+    }
+    if (QFileInfo(storedPath).isAbsolute()) {
+        return storedPath;
+    }
+    return QDir(supplierInvoiceDirectory()).filePath(storedPath);
+}
+
 // A missing or JSON-null text field must become "" rather than a null QString:
 // the products columns are NOT NULL and binding a null variant is exactly what
 // turns one sparse row into "insert product" for the whole pull.
@@ -152,6 +211,7 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     m_deviceId = app::data::DeviceIdentity::ensure(m_db);
     refreshPendingCount();
     refreshLocalSales();
+    refreshSupplierInvoices();
     refreshOccasions();
 
     // A drained queue is always safe to retry: the server's applied_ops journal
@@ -256,6 +316,25 @@ void AndroidBackend::loadStoredConnection()
 QString AndroidBackend::appVersion() const
 {
     return QStringLiteral(MAHALI_VERSION);
+}
+
+bool AndroidBackend::stillCaptureSafe() const
+{
+#if !defined(Q_OS_ANDROID)
+    return true;
+#elif QT_VERSION >= QT_VERSION_CHECK(6, 6, 2)
+    // Fixed in 6.6.2 and in every later minor release.
+    return true;
+#elif QT_VERSION >= QT_VERSION_CHECK(6, 5, 5) \
+    && QT_VERSION < QT_VERSION_CHECK(6, 6, 0)
+    // Fixed by the 6.5.5 patch release.
+    return true;
+#else
+    // 6.5.3 (the current Android kit) and 6.6.0/6.6.1 unbox a null
+    // CONTROL_AF_STATE in QtCamera2.process() during still capture. The QML
+    // side grabs a preview frame instead of calling ImageCapture there.
+    return false;
+#endif
 }
 
 void AndroidBackend::scheduleFlush()
@@ -566,6 +645,265 @@ QVariantList AndroidBackend::saleItems(int saleId) const
         rows.append(row);
     }
     return rows;
+}
+
+void AndroidBackend::refreshSupplierInvoices()
+{
+    QVariantList rows;
+    const QVector<app::data::SupplierInvoice> invoices =
+        app::data::SupplierInvoiceRepository(m_db).findAll();
+    for (const app::data::SupplierInvoice& invoice : invoices) {
+        QVariantMap row;
+        row.insert(QStringLiteral("uuid"), invoice.uuid);
+        row.insert(QStringLiteral("localPath"), invoice.localPath);
+        row.insert(QStringLiteral("imageUrl"),
+                   QUrl::fromLocalFile(resolveSupplierInvoicePath(invoice.localPath))
+                       .toString());
+        row.insert(QStringLiteral("status"), invoice.status);
+        row.insert(QStringLiteral("createdAt"), invoice.createdAt);
+        rows.append(row);
+    }
+    m_supplierInvoices = rows;
+    emit supplierInvoicesChanged();
+}
+
+QString AndroidBackend::supplierInvoiceCapturePath()
+{
+    const QString directory = supplierInvoiceCaptureDirectory();
+    if (!QDir().mkpath(directory)) {
+        setLastError(QStringLiteral("cannot create invoice cache directory"));
+        return QString();
+    }
+    // ImageCapture.captureToFile takes a plain file path, not a file:// URL.
+    return QDir(directory).filePath(QUuid::createUuid().toString(QUuid::WithoutBraces)
+                                    + QStringLiteral(".jpg"));
+}
+
+QString AndroidBackend::saveSupplierInvoicePhoto(const QString& sourcePath)
+{
+    setLastError(QString());
+    const QString source = localPathFromInput(sourcePath);
+    if (source.isEmpty() || !QFileInfo::exists(source)) {
+        setLastError(QStringLiteral("invoice photo is missing"));
+        return QString();
+    }
+
+    QImageReader reader(source);
+    reader.setAutoTransform(true);
+    const QImage image = reader.read();
+    if (image.isNull()) {
+        setLastError(QStringLiteral("invoice photo could not be read: %1")
+                         .arg(reader.errorString()));
+        return QString();
+    }
+
+    const QString uuid = saveSupplierInvoiceImage(image);
+    if (uuid.isEmpty()) {
+        return QString();
+    }
+
+    const QString captureRoot =
+        QDir(supplierInvoiceCaptureDirectory()).absolutePath() + QDir::separator();
+    if (QFileInfo(source).absoluteFilePath().startsWith(captureRoot)) {
+        QFile::remove(source);
+    }
+    return uuid;
+}
+
+QString AndroidBackend::saveSupplierInvoiceFrame(QObject* videoSink)
+{
+    setLastError(QString());
+#if defined(Q_OS_ANDROID)
+    auto* sink = qobject_cast<QVideoSink*>(videoSink);
+    if (sink == nullptr) {
+        setLastError(QStringLiteral("camera preview is not ready"));
+        return QString();
+    }
+    const QVideoFrame frame = sink->videoFrame();
+    if (!frame.isValid()) {
+        setLastError(QStringLiteral("camera preview is not ready"));
+        return QString();
+    }
+
+    // QVideoFrame::toImage() already applies rotationAngle() and mirrored(),
+    // so the JPEG matches the preview without a second transform.
+    const QImage image = frame.toImage();
+    if (image.isNull()) {
+        setLastError(QStringLiteral("camera preview could not be read"));
+        return QString();
+    }
+    return saveSupplierInvoiceImage(image);
+#else
+    Q_UNUSED(videoSink);
+    setLastError(QStringLiteral("camera preview capture is only available on Android"));
+    return QString();
+#endif
+}
+
+QString AndroidBackend::saveSupplierInvoiceImage(const QImage& sourceImage)
+{
+    if (sourceImage.isNull()) {
+        setLastError(QStringLiteral("invoice image is empty"));
+        return QString();
+    }
+
+    QImage image = sourceImage;
+    if (image.width() > 1600 || image.height() > 1600) {
+        image = image.scaled(1600, 1600, Qt::KeepAspectRatio,
+                             Qt::SmoothTransformation);
+    }
+    if (image.hasAlphaChannel()) {
+        image = image.convertToFormat(QImage::Format_RGB32);
+    }
+
+    const QString directory = supplierInvoiceDirectory();
+    if (!QDir().mkpath(directory)) {
+        setLastError(QStringLiteral("cannot create invoice directory"));
+        return QString();
+    }
+    const QString uuid =
+        QUuid::createUuid().toString(QUuid::WithoutBraces);
+    const QString destination =
+        QDir(directory).filePath(uuid + QStringLiteral(".jpg"));
+
+    QImageWriter writer(destination, QByteArrayLiteral("jpeg"));
+    writer.setQuality(80);
+    if (!writer.write(image)) {
+        QFile::remove(destination);
+        setLastError(QStringLiteral("invoice photo could not be saved: %1")
+                         .arg(writer.errorString()));
+        return QString();
+    }
+
+    app::data::SupplierInvoice invoice;
+    invoice.uuid = uuid;
+    invoice.localPath = uuid + QStringLiteral(".jpg");
+    invoice.status = QStringLiteral("pending");
+    invoice.createdAt =
+        QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs);
+    if (app::data::SupplierInvoiceRepository(m_db).insert(invoice) == 0) {
+        QFile::remove(destination);
+        setLastError(QStringLiteral("invoice record could not be saved"));
+        return QString();
+    }
+
+    refreshSupplierInvoices();
+    return uuid;
+}
+
+void AndroidBackend::uploadSupplierInvoice(const QString& uuid)
+{
+    setLastError(QString());
+    app::data::SupplierInvoiceRepository invoices(m_db);
+    const std::optional<app::data::SupplierInvoice> invoice =
+        invoices.findByUuid(uuid);
+    if (!invoice.has_value()) {
+        setLastError(QStringLiteral("invoice not found"));
+        emit supplierInvoiceUploadFinished(uuid, QStringLiteral("pending"));
+        return;
+    }
+
+    if (m_serverUrl.isEmpty() || m_syncKey.isEmpty()) {
+        invoices.updateStatus(uuid, QStringLiteral("pending"));
+        setLastError(QStringLiteral("En attente du PC"));
+        emit syncStatusChanged(QStringLiteral("Facture en attente du PC"));
+        emit supplierInvoiceUploadFinished(uuid, QStringLiteral("pending"));
+        return;
+    }
+
+    QFile imageFile(resolveSupplierInvoicePath(invoice->localPath));
+    if (!imageFile.open(QIODevice::ReadOnly)) {
+        setLastError(QStringLiteral("invoice photo is missing"));
+        emit supplierInvoiceUploadFinished(uuid, QStringLiteral("pending"));
+        return;
+    }
+    const QByteArray image = imageFile.readAll();
+    imageFile.close();
+
+    QJsonObject payload;
+    payload.insert(QStringLiteral("uuid"), uuid);
+    payload.insert(QStringLiteral("imageBase64"),
+                   QString::fromLatin1(image.toBase64()));
+    payload.insert(QStringLiteral("createdAt"), invoice->createdAt);
+    const QByteArray body = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    const QByteArray signature =
+        app::network::SyncProtocol::hmacSha256(body, m_syncKey.toUtf8());
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    QNetworkRequest request(supplierInvoiceEndpoint(m_serverUrl));
+    request.setRawHeader("X-Mahali-Signature", signature.toHex());
+    request.setHeader(QNetworkRequest::ContentTypeHeader,
+                      QStringLiteral("application/json"));
+    QNetworkReply* reply = manager->post(request, body);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, manager, uuid, invoices]() mutable {
+                reply->deleteLater();
+                manager->deleteLater();
+
+                const int status =
+                    reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (status >= 200 && status < 300) {
+                    invoices.updateStatus(uuid, QStringLiteral("uploaded"));
+                    refreshSupplierInvoices();
+                    setLastError(QString());
+                    emit syncStatusChanged(QStringLiteral("Facture envoyée au PC"));
+                    emit supplierInvoiceUploadFinished(uuid, QStringLiteral("uploaded"));
+                    return;
+                }
+
+                invoices.updateStatus(uuid, QStringLiteral("pending"));
+                refreshSupplierInvoices();
+                if (status == 404) {
+                    setLastError(QStringLiteral("En attente du PC"));
+                    emit syncStatusChanged(QStringLiteral("Facture en attente du PC"));
+                } else if (reply->error() != QNetworkReply::NoError) {
+                    setLastError(reply->errorString());
+                    emit syncStatusChanged(QStringLiteral("Facture en attente du PC"));
+                } else {
+                    setLastError(QStringLiteral("HTTP %1").arg(status));
+                    emit syncStatusChanged(QStringLiteral("Facture en attente du PC"));
+                }
+                emit supplierInvoiceUploadFinished(uuid, QStringLiteral("pending"));
+            });
+}
+
+void AndroidBackend::uploadPendingSupplierInvoices()
+{
+    QStringList uuids;
+    const QVector<app::data::SupplierInvoice> invoices =
+        app::data::SupplierInvoiceRepository(m_db).findAll();
+    for (const app::data::SupplierInvoice& invoice : invoices) {
+        if (invoice.status == QStringLiteral("pending")
+            || invoice.status == QStringLiteral("upload_failed")) {
+            uuids.append(invoice.uuid);
+        }
+    }
+    for (const QString& uuid : uuids) {
+        uploadSupplierInvoice(uuid);
+    }
+}
+
+void AndroidBackend::requestCameraPermission()
+{
+#if defined(Q_OS_ANDROID) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    QCoreApplication* application = QCoreApplication::instance();
+    if (application == nullptr) {
+        emit cameraPermissionGranted(false);
+        return;
+    }
+    const QCameraPermission permission;
+    if (application->checkPermission(permission) == Qt::PermissionStatus::Granted) {
+        emit cameraPermissionGranted(true);
+        return;
+    }
+    application->requestPermission(
+        permission, this, [this](const QPermission& result) {
+            emit cameraPermissionGranted(result.status()
+                                         == Qt::PermissionStatus::Granted);
+        });
+#else
+    emit cameraPermissionGranted(true);
+#endif
 }
 
 void AndroidBackend::refreshOccasions()

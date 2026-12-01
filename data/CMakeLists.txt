@@ -62,6 +62,8 @@ target_sources(mahali-data PRIVATE
     sale_service.cpp
     service_invoice_repository.cpp
     service_invoice_repository.h
+    supplier_invoice_repository.cpp
+    supplier_invoice_repository.h
     setting_repository.cpp
     sync_key.cpp
     stock_movement_repository.cpp

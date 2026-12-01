@@ -653,6 +653,14 @@ void Database::createSchema()
             "notes TEXT);"),
 
         QStringLiteral(
+            "CREATE TABLE IF NOT EXISTS supplier_invoices ("
+            "id INTEGER PRIMARY KEY AUTOINCREMENT,"
+            "uuid TEXT NOT NULL UNIQUE,"
+            "local_path TEXT NOT NULL,"
+            "status TEXT NOT NULL DEFAULT 'pending',"
+            "created_at TEXT NOT NULL);"),
+
+        QStringLiteral(
             "CREATE TABLE IF NOT EXISTS sale_items ("
             "id INTEGER PRIMARY KEY AUTOINCREMENT,"
             "sale_id INTEGER NOT NULL REFERENCES sales(id),"

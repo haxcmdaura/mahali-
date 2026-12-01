@@ -193,5 +193,6 @@ target_link_libraries(tst_android_backend
         mahali-data
         mahali-network
         Qt${QT_VERSION_MAJOR}::Test
-        Qt${QT_VERSION_MAJOR}::Network)
+        Qt${QT_VERSION_MAJOR}::Network
+        Qt${QT_VERSION_MAJOR}::Gui)
 add_test(NAME android_backend COMMAND tst_android_backend)

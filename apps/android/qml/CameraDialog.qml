@@ -7,10 +7,12 @@ import QtMultimedia
 // Full-screen camera surface for supplier invoices.
 //
 // This used to be a Dialog. On Android, a Dialog's transient window lifecycle
-// left the native camera holding a resource that was not released reliably,
-// which surfaced as "CameraDevice-JV-0: Device error received, code 3".
-// A full-window Popup whose Camera is explicitly stopped on close/suspend keeps
-// the camera tied to one visible surface and releases it predictably.
+// left the native camera holding a resource that was not released reliably.
+// A full-window Popup whose Camera is explicitly stopped on close keeps the
+// camera tied to one visible surface and releases it predictably. Suspension
+// is owned by the multimedia backend, which already stops/restarts the camera
+// on Qt::ApplicationInactive/Active; QML only re-arms it after the permission
+// prompt if the backend has not already done so.
 Popup {
     id: root
 
@@ -31,23 +33,56 @@ Popup {
     padding: 0
     background: null
 
+    function finishCapture(uuid) {
+        if (!uuid) {
+            root.capturing = false
+            root.cameraError = backend.lastError
+            return
+        }
+        root.capturing = false
+        root.close()
+        camera.active = false
+        root.photoSaved(uuid)
+    }
+
     function takePhoto() {
         if (root.capturing) {
             return
         }
-        if (!camera.active || !imageCapture.readyForCapture) {
+        if (!camera.active) {
+            root.cameraError = qsTr("Caméra non prête")
+            return
+        }
+
+        root.cameraError = ""
+        root.capturing = true
+
+        if (!backend.stillCaptureSafe) {
+            // Qt 6.5.3 on Android aborts inside the still-capture AF callback
+            // when the HAL omits CONTROL_AF_STATE. Grab the live preview frame
+            // instead; this path writes the same JPEG and DB row.
+            if (!preview.videoSink) {
+                root.capturing = false
+                root.cameraError = qsTr("Caméra non prête")
+                return
+            }
+            finishCapture(backend.saveSupplierInvoiceFrame(preview.videoSink))
+            return
+        }
+
+        if (!imageCapture.readyForCapture) {
+            root.capturing = false
             root.cameraError = qsTr("Caméra non prête")
             return
         }
 
         var target = backend.supplierInvoiceCapturePath()
         if (!target) {
+            root.capturing = false
             root.cameraError = backend.lastError
             return
         }
 
-        root.cameraError = ""
-        root.capturing = true
         var requestId = imageCapture.captureToFile(target)
         if (requestId < 0) {
             root.capturing = false
@@ -122,18 +157,7 @@ Popup {
                 if (!root.capturing) {
                     return
                 }
-
-                var uuid = backend.saveSupplierInvoicePhoto(path)
-                if (!uuid) {
-                    root.capturing = false
-                    root.cameraError = backend.lastError
-                    return
-                }
-
-                root.capturing = false
-                root.close()
-                camera.active = false
-                root.photoSaved(uuid)
+                finishCapture(backend.saveSupplierInvoicePhoto(path))
             }
 
             onErrorOccurred: function(requestId, error, message) {
@@ -166,7 +190,8 @@ Popup {
             color: "white"
             text: root.cameraAllowed ? qsTr("Initialisation de la caméra…")
                                      : qsTr("Autorisation de la caméra requise")
-            visible: (!camera.active || !imageCapture.readyForCapture)
+            visible: (!camera.active
+                      || (backend.stillCaptureSafe && !imageCapture.readyForCapture))
                      && root.cameraError.length === 0
         }
 
@@ -198,8 +223,9 @@ Popup {
                 text: root.capturing ? qsTr("Enregistrement…")
                                      : qsTr("Prendre une photo")
                 highlighted: true
-                enabled: camera.active && imageCapture.readyForCapture
-                         && !root.capturing
+                enabled: camera.active && !root.capturing
+                         && (!backend.stillCaptureSafe
+                             || imageCapture.readyForCapture)
                 onClicked: root.takePhoto()
             }
         }
@@ -222,17 +248,19 @@ Popup {
         }
     }
 
-    // Android suspends the app for the permission prompt and whenever the
-    // operator leaves the app. Stop the camera while inactive and bring it back
-    // only if this popup is still open and permitted.
+    // The backend owns suspend/resume and already stops/restarts the camera.
+    // This handler only covers the one gap it cannot know about: the first
+    // camera permission prompt makes the app inactive, so the grant callback
+    // cannot start the camera until the activity comes back. It never stops a
+    // running camera here, which avoids the duplicate open/close cycles that
+    // frustrated the camera HAL.
     Connections {
         target: Qt.application
 
         function onStateChanged(state) {
-            if (state !== Qt.ApplicationActive) {
-                camera.active = false
-            } else if (root.opened && root.cameraAllowed
-                       && root.cameraError.length === 0) {
+            if (state === Qt.ApplicationActive && root.opened
+                    && root.cameraAllowed && !camera.active
+                    && root.cameraError.length === 0) {
                 camera.active = true
             }
         }

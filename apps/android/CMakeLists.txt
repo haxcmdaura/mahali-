@@ -7,7 +7,7 @@ if(NOT ANDROID)
     message(FATAL_ERROR "mahali-android requires an Android toolchain (ANDROID).")
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Multimedia)
 
 qt_add_executable(mahali-android
     main.cpp
@@ -26,12 +26,17 @@ qt_add_qml_module(mahali-android
         qml/InvoicesPage.qml
         qml/SaleDetailDialog.qml
         qml/OccasionsPage.qml
+        qml/SupplierInvoicePage.qml
+        qml/CameraDialog.qml
         qml/SettingsPage.qml
         qml/PlaceholderPage.qml)
 
-# No custom Android package source dir yet. Qt for Android will generate
-# a default AndroidManifest.xml internally, so we let it fall back to its
-# built-in defaults instead of pointing at a non-existent directory.
+# The camera permission cannot be granted at runtime unless it is declared in
+# the manifest first. Qt's generated default manifest has no CAMERA entry, so
+# the package source directory supplies one and keeps Qt's insert placeholders
+# for the permissions/features the rest of the app needs (INTERNET, ...).
+set_target_properties(mahali-android PROPERTIES
+    QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android")
 
 
 # mahali-core / mahali-data are the same libraries the desktop build links, so
@@ -44,4 +49,5 @@ target_link_libraries(mahali-android
         mahali-network
         Qt6::Quick
         Qt6::QuickControls2
+        Qt6::Multimedia
         Qt6::Sql)
