@@ -1,4 +1,8 @@
 find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Test)
+# The Android build compiles android_backend.cpp for the test target too, and
+# Q_OS_ANDROID enables its QVideoSink fallback. Desktop kits without the
+# Multimedia development files simply compile that branch out.
+find_package(Qt${QT_VERSION_MAJOR} QUIET COMPONENTS Multimedia)
 
 add_executable(tst_smoke tst_smoke.cpp)
 target_link_libraries(tst_smoke
@@ -195,4 +199,7 @@ target_link_libraries(tst_android_backend
         Qt${QT_VERSION_MAJOR}::Test
         Qt${QT_VERSION_MAJOR}::Network
         Qt${QT_VERSION_MAJOR}::Gui)
+if(TARGET Qt${QT_VERSION_MAJOR}::Multimedia)
+    target_link_libraries(tst_android_backend PRIVATE Qt${QT_VERSION_MAJOR}::Multimedia)
+endif()
 add_test(NAME android_backend COMMAND tst_android_backend)
