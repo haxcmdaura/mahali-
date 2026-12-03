@@ -41,6 +41,11 @@ QByteArray SyncOpCodec::serialize(const SyncOperation& op)
     json[QStringLiteral("occasionId")] = op.occasionId;
     json[QStringLiteral("occurredAt")] = op.occurredAt.toUTC().toString(Qt::ISODateWithMs);
     json[QStringLiteral("note")] = op.note;
+    // Optional and only written when present, so Sale/CustomerDebt/Payment
+    // payloads keep their previous shape.
+    if (!op.supplierName.isEmpty()) {
+        json[QStringLiteral("supplierName")] = op.supplierName;
+    }
     json[QStringLiteral("deviceId")] = op.deviceId;
 
     QJsonArray items;
@@ -164,6 +169,7 @@ std::optional<SyncOperation> SyncOpCodec::deserialize(const QJsonObject& json, Q
     op.occurredAt =
         QDateTime::fromString(json.value(QStringLiteral("occurredAt")).toString(), Qt::ISODateWithMs);
     op.note = json.value(QStringLiteral("note")).toString();
+    op.supplierName = json.value(QStringLiteral("supplierName")).toString();
     op.deviceId = json.value(QStringLiteral("deviceId")).toString();
 
     const QJsonArray items = json.value(QStringLiteral("items")).toArray();

@@ -84,6 +84,8 @@ Dialog {
         packageField.text = product.packageName || ""
         piecesSpin.value = Math.max(1, product.piecesPerPackage
                                        || product.packageSize || 1)
+        palletBarcodeField.text = product.palletBarcode || ""
+        palletPiecesSpin.value = Math.max(1, product.piecesPerPallet || 1)
         activeCheck.checked = product.active !== false
         quickCheck.checked = product.isQuickItem === true
         restockSpin.value = Math.max(1, product.restockDays || 1)
@@ -149,6 +151,8 @@ Dialog {
             packageName: packageField.text.trim(),
             packageBarcode: packageBarcode,
             packageCostCents: root.initialProduct.packageCostCents || 0,
+            palletBarcode: palletBarcodeField.text.trim(),
+            piecesPerPallet: Math.max(1, palletPiecesSpin.value),
             active: activeCheck.checked,
             isQuickItem: quickCheck.checked,
             restockDays: restockSpin.value,
@@ -209,11 +213,23 @@ Dialog {
                 anchors.margins: Theme.spacingMedium
                 spacing: Theme.spacingSmall
 
-                AppTextField {
-                    id: barcodeField
+                RowLayout {
                     Layout.fillWidth: true
-                    label: qsTr("Code-barres (optionnel)")
-                    inputMethodHints: Qt.ImhNoPredictiveText
+                    spacing: Theme.spacingSmall
+
+                    AppTextField {
+                        id: barcodeField
+                        Layout.fillWidth: true
+                        label: qsTr("Code-barres (optionnel)")
+                        inputMethodHints: Qt.ImhNoPredictiveText
+                    }
+
+                    AppButton {
+                        kind: "secondary"
+                        text: qsTr("Scanner")
+                        implicitWidth: 96
+                        onClicked: barcodeScanner.openScanner()
+                    }
                 }
 
                 AppTextField {
@@ -315,6 +331,28 @@ Dialog {
                     font.pixelSize: Theme.fontBody
                 }
 
+                AppTextField {
+                    id: palletBarcodeField
+                    Layout.fillWidth: true
+                    label: qsTr("Code-barres palette (optionnel)")
+                    inputMethodHints: Qt.ImhNoPredictiveText
+                }
+
+                Label {
+                    text: qsTr("Pièces par palette")
+                    font.pixelSize: Theme.fontBody
+                    color: Theme.textMuted
+                }
+                SpinBox {
+                    id: palletPiecesSpin
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: Theme.touchTarget
+                    from: 1
+                    to: 100000000
+                    editable: true
+                    font.pixelSize: Theme.fontBody
+                }
+
                 CheckBox {
                     id: activeCheck
                     Layout.minimumHeight: Theme.touchTarget
@@ -381,6 +419,15 @@ Dialog {
                     text: qsTr("Enregistrer")
                     onClicked: root.saveProduct()
                 }
+            }
+        }
+    }
+
+    BarcodeScanner {
+        id: barcodeScanner
+        onScanned: function(text) {
+            if (text.length > 0) {
+                barcodeField.text = text
             }
         }
     }

@@ -28,6 +28,8 @@
 #include "data/occasion_offer_repository.h"
 #include "data/occasion_repository.h"
 #include "data/product_repository.h"
+#include "data/purchase_item_repository.h"
+#include "data/purchase_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
 #include "data/setting_repository.h"
@@ -207,6 +209,7 @@ private slots:
     void new_phone_product_pushed_and_remapped();
     void sale_with_negative_product_id_succeeds();
     void remap_updates_pending_sales();
+    void remap_updates_pending_purchases();
     void sale_waits_for_product_remap_before_flush();
     void updated_product_syncs_to_pc();
     void send_sale_surfaces_server_error_message();
@@ -736,6 +739,68 @@ void AndroidBackendTest::remap_updates_pending_sales()
 // Draining must never put a negative product id on the wire. A flush called
 // while the product is still phone-local pushes the catalog first, then the
 // remapped sale.
+void AndroidBackendTest::remap_updates_pending_purchases()
+{
+    QTemporaryDir dir;
+    QVERIFY(dir.isValid());
+
+    data::Database serverDb(dir.filePath(QStringLiteral("server.sqlite")),
+                            data::DatabaseMode::Server);
+    network::SyncServer server(serverDb, QByteArrayLiteral("key"));
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    data::Database phoneDb(dir.filePath(QStringLiteral("phone.sqlite")),
+                           data::DatabaseMode::Device);
+    AndroidBackend backend(phoneDb);
+    const int negativeId = createPhoneSaleProduct(
+        backend, phoneDb, QStringLiteral("NEG-BUY-1"));
+    QVERIFY(negativeId < 0);
+
+    QVERIFY2(backend.recordPurchase(negativeId, 5, 50.0),
+             qPrintable(backend.lastError()));
+
+    const auto pending = data::SyncOutboxRepository(phoneDb).findPending(10);
+    QCOMPARE(pending.size(), std::size_t(1));
+    const int outboxId = pending.front().id;
+    QCOMPARE(pending.front().op.type, core::SyncOpType::Purchase);
+    QCOMPARE(pending.front().op.items.front().productId, negativeId);
+
+    const auto before = data::PurchaseRepository(phoneDb).findAll();
+    QCOMPARE(before.size(), 1);
+    const int purchaseId = before.front().id;
+    QCOMPARE(data::PurchaseItemRepository(phoneDb).findByPurchase(purchaseId)
+                 .front().productId.value_or(0),
+             negativeId);
+
+    connectToServer(backend, QStringLiteral("http://127.0.0.1:%1").arg(port));
+    QSignalSpy finished(&backend, &AndroidBackend::productSyncFinished);
+    backend.syncProductsToPc();
+    QVERIFY(finished.wait(5000));
+    QCOMPARE(finished.count(), 1);
+    QVERIFY2(finished.takeFirst().at(0).toBool(),
+             qPrintable(backend.lastError()));
+
+    data::ProductRepository phoneProducts(phoneDb);
+    const auto remapped = phoneProducts.findAll(
+        data::ProductRepository::Visibility::All);
+    QCOMPARE(remapped.size(), std::size_t(1));
+    const int positiveId = remapped.front().id;
+    QVERIFY(positiveId > 0);
+    QCOMPARE(data::ProductRepository(phoneDb).findById(positiveId)->quantity, 15LL);
+
+    const auto purchaseItem =
+        data::PurchaseItemRepository(phoneDb).findByPurchase(purchaseId).front();
+    QCOMPARE(purchaseItem.productId.value_or(0), positiveId);
+
+    const auto rewritten = data::SyncOutboxRepository(phoneDb).findById(outboxId);
+    QVERIFY(rewritten.has_value());
+    QCOMPARE(rewritten->op.items.front().productId, positiveId);
+}
+
 void AndroidBackendTest::sale_waits_for_product_remap_before_flush()
 {
     QTemporaryDir dir;

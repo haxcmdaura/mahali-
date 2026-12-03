@@ -7,11 +7,13 @@
 #include <QVariant>
 
 #include <functional>
+#include <memory>
 
 class QImage;
 class QBluetoothSocket;
 class QBluetoothDeviceDiscoveryAgent;
 class QThread;
+class BarcodeScanner;
 
 namespace app::data {
 class Database;
@@ -59,6 +61,7 @@ class AndroidBackend : public QObject
     Q_PROPERTY(QString printerStatus READ printerStatus NOTIFY printerStatusChanged)
     Q_PROPERTY(int lastSaleId READ lastSaleId NOTIFY lastSaleIdChanged)
     Q_PROPERTY(QVariantList customers READ customers NOTIFY customersChanged)
+    Q_PROPERTY(QVariantList recentPurchases READ recentPurchases NOTIFY purchasesChanged)
 
 public:
     explicit AndroidBackend(app::data::Database& db, QObject* parent = nullptr);
@@ -100,6 +103,7 @@ public:
     QString printerStatus() const { return m_printerStatus; }
     int lastSaleId() const { return m_lastSaleId; }
     QVariantList customers() const { return m_customers; }
+    QVariantList recentPurchases() const { return m_recentPurchases; }
 
     // Each setter writes the value through to the settings table immediately,
     // so it survives a restart without a separate "save" step.
@@ -166,6 +170,11 @@ public:
     Q_INVOKABLE void uploadPendingSupplierInvoices();
     Q_INVOKABLE void requestCameraPermission();
 
+    // Barcode/QR scanning. QML passes the VideoOutput.videoSink; frames are
+    // decoded by ZXing on a worker, so the QML thread is never blocked.
+    Q_INVOKABLE void startBarcodeScan(QObject* videoSink);
+    Q_INVOKABLE void stopBarcodeScan();
+
     // Bluetooth thermal printer (SPP). Discovery and connection are entirely
     // asynchronous; printing reads the sale, formats ESC/POS, and writes to the
     // socket without blocking the UI thread. A failed print never fails a sale.
@@ -215,6 +224,11 @@ public:
     // local product rows so a stale cart cannot invent money.
     Q_INVOKABLE bool sendSale(const QVariantList& items, double totalAmount);
 
+    // Phone purchase: increases this phone's stock by `piecesConsumed`, records
+    // the purchase locally, and queues a Purchase operation for the PC.
+    Q_INVOKABLE bool recordPurchase(int productId, long long piecesConsumed,
+                                    double totalCost);
+
 public slots:
     // Drains the durable outbox (up to 50 per batch) through SyncCoordinator.
     // Exposed for QML and tests; the normal path schedules it automatically.
@@ -238,12 +252,14 @@ signals:
     void supplierInvoicesChanged();
     void supplierInvoiceUploadFinished(const QString& uuid, const QString& status);
     void cameraPermissionGranted(bool granted);
+    void barcodeDetected(const QString& text);
     void printersFound(const QVariantList& printers);
     void foundPrintersChanged();
     void printerChanged();
     void printerStatusChanged(const QString& status);
     void lastSaleIdChanged();
     void customersChanged();
+    void purchasesChanged();
     void customerSyncFinished(bool ok);
     // Emitted once per syncProductsToPc() call, including early exits.
     void productSyncFinished(bool ok);
@@ -254,6 +270,7 @@ private:
     void setSyncing(bool syncing);
     void refreshPendingCount();
     void refreshCustomers();
+    void refreshRecentPurchases();
     void pullCustomers();
     void loadStoredConnection();
     void scheduleFlush();
@@ -280,6 +297,7 @@ private:
     QVariantList m_occasionOffers;
     QVariantList m_supplierInvoices;
     QVariantList m_customers;
+    QVariantList m_recentPurchases;
     // PC-side balances are a snapshot, not a local ledger. Kept here so a
     // pulled customer shows what the PC says they owe; local credit sales add
     // to it until the next pull replaces the snapshot.
@@ -293,6 +311,7 @@ private:
     int m_lastSaleId = 0;
     bool m_printing = false;
     QBluetoothSocket* m_printerSocket = nullptr;
+    std::unique_ptr<BarcodeScanner> m_barcodeScanner;
     QBluetoothDeviceDiscoveryAgent* m_discoveryAgent = nullptr;
     int m_pendingCount = 0;
     bool m_loadingStoreSales = false;

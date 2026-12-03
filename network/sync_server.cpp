@@ -129,6 +129,12 @@ core::Product productFromJson(const QJsonObject& obj)
         textOrEmpty(obj.value(QStringLiteral("packageBarcode")).toString());
     product.packageCostCents =
         obj.value(QStringLiteral("packageCostCents")).toVariant().toLongLong();
+    product.palletBarcode =
+        textOrEmpty(obj.value(QStringLiteral("palletBarcode")).toString());
+    product.piecesPerPallet = obj.value(QStringLiteral("piecesPerPallet")).toInt(1);
+    if (product.piecesPerPallet < 1) {
+        product.piecesPerPallet = 1;
+    }
     product.isQuickItem = obj.value(QStringLiteral("isQuickItem")).toBool(false);
     product.restockDays = obj.value(QStringLiteral("restockDays")).toInt(1);
     product.lastRestockedAt =
@@ -316,6 +322,8 @@ SyncServer::SyncServer(app::data::Database& db, const QByteArray& hmacKey, QObje
                            obj.insert(QStringLiteral("piecesPerPackage"), product.piecesPerPackage);
                            obj.insert(QStringLiteral("packageBarcode"), textOrEmpty(product.packageBarcode));
                            obj.insert(QStringLiteral("packageCostCents"), static_cast<double>(product.packageCostCents));
+                           obj.insert(QStringLiteral("palletBarcode"), textOrEmpty(product.palletBarcode));
+                           obj.insert(QStringLiteral("piecesPerPallet"), product.piecesPerPallet);
                            obj.insert(QStringLiteral("isQuickItem"), product.isQuickItem);
                            obj.insert(QStringLiteral("restockDays"), product.restockDays);
                            obj.insert(QStringLiteral("lastRestockedAt"), textOrEmpty(product.lastRestockedAt));

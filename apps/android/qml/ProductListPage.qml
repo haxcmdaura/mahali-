@@ -61,6 +61,13 @@ Page {
                 }
 
                 AppButton {
+                    kind: "secondary"
+                    text: qsTr("Scanner")
+                    implicitWidth: 96
+                    onClicked: barcodeScanner.openScanner()
+                }
+
+                AppButton {
                     text: qsTr("Ajouter")
                     implicitWidth: 104
                     onClicked: editor.openNew()
@@ -272,6 +279,23 @@ Page {
         restockDialog.open()
     }
 
+    function handleScannedCode(text) {
+        var code = text.trim().toLowerCase()
+        if (code.length === 0) {
+            return
+        }
+        var all = backend.products
+        for (var i = 0; i < all.length; ++i) {
+            var product = all[i]
+            if ((product.barcode || "").toLowerCase() === code
+                    || (product.packageBarcode || "").toLowerCase() === code) {
+                root.openRestock(product)
+                return
+            }
+        }
+        searchField.text = text
+    }
+
     ProductEditorDialog {
         id: editor
         onSaved: root.syncStatus = qsTr("Produit enregistré")
@@ -363,6 +387,13 @@ Page {
                     }
                 }
             }
+        }
+    }
+
+    BarcodeScanner {
+        id: barcodeScanner
+        onScanned: function(text) {
+            root.handleScannedCode(text)
         }
     }
 

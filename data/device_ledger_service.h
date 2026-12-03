@@ -10,6 +10,8 @@
 #include "database.h"
 #include "payment_repository.h"
 #include "product_repository.h"
+#include "purchase_item_repository.h"
+#include "purchase_repository.h"
 #include "sale_item_repository.h"
 #include "sale_repository.h"
 #include "stock_movement_repository.h"
@@ -17,6 +19,7 @@
 #include "occasion_repository.h"
 #include "occasion_service.h"
 #include "setting_repository.h"
+#include "supplier_repository.h"
 #include "sync_outbox_repository.h"
 #include "sync_sequence_repository.h"
 
@@ -64,6 +67,14 @@ public:
     DeviceOpResult recordCustomerPayment(int customerId, long long amountCents, int cashSessionId,
                                          const QString& note);
 
+    // Adds stock from a phone purchase. The shelf count is increased by
+    // `piecesConsumed`; the purchase line keeps the total cost the operator
+    // typed. A Purchase operation is queued in the same transaction, so the PC
+    // can mirror the purchase and its stock movement.
+    DeviceOpResult recordPurchase(int productId, long long piecesConsumed,
+                                  long long totalCostCents,
+                                  const QString& supplierName = QString());
+
     // False when the device id could not be minted or persisted. Every write is
     // refused in that state: an operation queued under an empty device id can
     // never be matched to a device on the server, and the queue would grow
@@ -79,13 +90,17 @@ private:
 
     int mintAndEnqueue(core::SyncOpType type, int entityId, long long totalCents,
                        const QVector<core::SaleItem>& resolved, const QString& note, QString* error,
-                       long long adjustmentCents = 0, int occasionId = 0);
+                       long long adjustmentCents = 0, int occasionId = 0,
+                       const QString& supplierName = QString());
 
     Database& m_db;
     QString m_deviceId;
     ProductRepository m_products;
     SaleRepository m_sales;
     SaleItemRepository m_saleItems;
+    PurchaseRepository m_purchases;
+    PurchaseItemRepository m_purchaseItems;
+    SupplierRepository m_suppliers;
     CustomerTransactionRepository m_customerTransactions;
     CustomerTransactionItemRepository m_customerTransactionItems;
     StockMovementRepository m_stockMovements;

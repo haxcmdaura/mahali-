@@ -18,7 +18,22 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "mahali-android: CMAKE_BUILD_TYPE defaulted to Release")
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Bluetooth)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Bluetooth Concurrent)
+
+# Barcode/QR decoding. zxing-cpp is built as a static library and linked into the
+# phone binary; the app only needs its reader, not the writer/examples/tests.
+include(FetchContent)
+set(BUILD_EXAMPLES OFF CACHE BOOL "" FORCE)
+set(BUILD_BLACKBOX_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_UNIT_TESTS OFF CACHE BOOL "" FORCE)
+set(BUILD_WRITERS OFF CACHE BOOL "" FORCE)
+set(BUILD_READERS ON CACHE BOOL "" FORCE)
+set(BUILD_SHARED_LIBS OFF CACHE BOOL "" FORCE)
+FetchContent_Declare(zxing_cpp
+    GIT_REPOSITORY https://github.com/zxing-cpp/zxing-cpp.git
+    GIT_TAG v2.2.0
+    GIT_SHALLOW TRUE)
+FetchContent_MakeAvailable(zxing_cpp)
 
 qt_add_executable(mahali-android
     main.cpp
@@ -40,12 +55,14 @@ qt_add_qml_module(mahali-android
         qml/components/AppButton.qml
         qml/components/AppCard.qml
         qml/components/AppTextField.qml
+        qml/components/BarcodeScanner.qml
         qml/PosPage.qml
         qml/ProductListPage.qml
         qml/ProductEditorDialog.qml
         qml/CustomerListPage.qml
         qml/CustomerEditorDialog.qml
         qml/InvoicesPage.qml
+        qml/PurchasesPage.qml
         qml/SaleDetailDialog.qml
         qml/OccasionsPage.qml
         qml/SupplierInvoicePage.qml
@@ -93,4 +110,6 @@ target_link_libraries(mahali-android
         Qt6::QuickControls2
         Qt6::Multimedia
         Qt6::Bluetooth
-        Qt6::Sql)
+        Qt6::Concurrent
+        Qt6::Sql
+        ZXing::ZXing)

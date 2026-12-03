@@ -372,6 +372,25 @@ QString migrateProductsTable(const QSqlDatabase& db)
     return error;
 }
 
+// Idempotent pallet columns for wholesale packaging. Kept outside the versioned
+// migration list so both fresh and carried-over databases get them on open.
+void migrateProductPalletColumns(const QSqlDatabase& db)
+{
+    const QStringList columns = tableColumns(db, QStringLiteral("products"));
+    if (columns.isEmpty()) {
+        return;
+    }
+    if (!columns.contains(QStringLiteral("pallet_barcode"))) {
+        QSqlQuery alter(db);
+        alter.exec(QStringLiteral("ALTER TABLE products ADD COLUMN pallet_barcode TEXT"));
+    }
+    if (!columns.contains(QStringLiteral("pieces_per_pallet"))) {
+        QSqlQuery alter(db);
+        alter.exec(QStringLiteral(
+            "ALTER TABLE products ADD COLUMN pieces_per_pallet INTEGER NOT NULL DEFAULT 1"));
+    }
+}
+
 } // namespace
 
 Database::Database(const QString& filePath, DatabaseMode mode)
@@ -605,6 +624,10 @@ void Database::createSchema()
             // because the division rounds and the remainder is exactly what a
             // shelf price has to be checked against.
             "package_cost_cents INTEGER NOT NULL DEFAULT 0,"
+            // Pallet level for wholesale purchasing: its own barcode and the
+            // pieces one pallet contains. Defaults mean "no pallet level".
+            "pallet_barcode TEXT,"
+            "pieces_per_pallet INTEGER NOT NULL DEFAULT 1,"
             // Explicit membership in the POS quick-items bar. A blank barcode is
             // not enough on its own: only products the owner creates there belong.
             "is_quick_item INTEGER NOT NULL DEFAULT 0,"
@@ -1059,6 +1082,7 @@ void Database::createSchema()
     migrateStockMovementsTable(m_db);
     migrateSalesTable(m_db);
     const QString productsError = migrateProductsTable(m_db);
+    migrateProductPalletColumns(m_db);
     if (!productsError.isEmpty()) {
         m_lastError = QStringLiteral("products migration failed: %1").arg(productsError);
     }

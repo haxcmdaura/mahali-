@@ -196,6 +196,26 @@ Page {
         searchField.forceActiveFocus()
     }
 
+    // A hardware/keyboard scanner still goes through the text field; the camera
+    // scanner calls this directly so a scanned barcode is added without a
+    // second tap. Unknown codes fall back to the search field for a manual look.
+    function addScannedBarcode(text) {
+        var code = text.trim().toLowerCase()
+        if (code.length === 0)
+            return
+        var all = backend.products
+        for (var i = 0; i < all.length; ++i) {
+            var product = all[i]
+            if ((product.barcode || "").toLowerCase() === code
+                    || (product.packageBarcode || "").toLowerCase() === code) {
+                addProduct(product)
+                return
+            }
+        }
+        searchField.text = text
+        searchField.forceActiveFocus()
+    }
+
     function cartPayload() {
         var payload = []
         for (var i = 0; i < cartModel.count; ++i) {
@@ -328,13 +348,25 @@ Page {
             Behavior on color { ColorAnimation { duration: Theme.animationMedium } }
         }
 
-        AppTextField {
-            id: searchField
+        RowLayout {
             Layout.fillWidth: true
             Layout.margins: Theme.spacingMedium
-            label: qsTr("Scanner ou chercher un produit…")
-            inputMethodHints: Qt.ImhNoPredictiveText
-            onAccepted: root.addFirstMatch()
+            spacing: Theme.spacingSmall
+
+            AppTextField {
+                id: searchField
+                Layout.fillWidth: true
+                label: qsTr("Scanner ou chercher un produit…")
+                inputMethodHints: Qt.ImhNoPredictiveText
+                onAccepted: root.addFirstMatch()
+            }
+
+            AppButton {
+                kind: "secondary"
+                text: qsTr("Scanner")
+                implicitWidth: 96
+                onClicked: barcodeScanner.openScanner()
+            }
         }
 
         Item {
@@ -1040,6 +1072,13 @@ Page {
                     onClicked: creditDialog.close()
                 }
             }
+        }
+    }
+
+    BarcodeScanner {
+        id: barcodeScanner
+        onScanned: function(text) {
+            root.addScannedBarcode(text)
         }
     }
 

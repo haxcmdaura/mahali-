@@ -25,6 +25,8 @@
 #include "data/occasion_offer_repository.h"
 #include "data/occasion_repository.h"
 #include "data/product_repository.h"
+#include "data/purchase_item_repository.h"
+#include "data/purchase_repository.h"
 #include "data/sale_item_repository.h"
 #include "data/sale_repository.h"
 #include "data/setting_repository.h"
@@ -117,6 +119,7 @@ private slots:
     void package_sale_lands_the_pieces_the_central_definition_says();
     void weight_sale_lands_the_grams_the_central_definition_says();
     void debtAppliesWithoutCashSession();
+    void purchaseAddsStockAndCreatesPurchase();
     void paymentRequiresOpenSession();
     void duplicateBatchAppliedOnce();
     void duplicateAcrossBatchAndReplayAppliesOnce();
@@ -556,6 +559,49 @@ void SyncServerTest::debtAppliesWithoutCashSession()
     // No cash movement for a debt-only op.
     data::CashMovementRepository cash(db);
     QCOMPARE(cash.sumBySessionId(m_openSessionId), 0);
+}
+
+void SyncServerTest::purchaseAddsStockAndCreatesPurchase()
+{
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncProcessor processor(db);
+
+    QJsonObject item;
+    item.insert(QStringLiteral("productId"), m_productId);
+    item.insert(QStringLiteral("quantity"), QString::number(2));
+    item.insert(QStringLiteral("unitKind"), QStringLiteral("package"));
+    item.insert(QStringLiteral("piecesConsumed"), QString::number(24));
+
+    QJsonObject op;
+    op.insert(QStringLiteral("opId"), 501);
+    op.insert(QStringLiteral("type"), static_cast<int>(core::SyncOpType::Purchase));
+    op.insert(QStringLiteral("entityId"), 0);
+    op.insert(QStringLiteral("amountCents"), QString::number(24000));
+    op.insert(QStringLiteral("supplierName"), QStringLiteral("Grossiste Test"));
+    op.insert(QStringLiteral("occurredAt"),
+              QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs));
+    op.insert(QStringLiteral("deviceId"), QString::fromUtf8(m_deviceId));
+    op.insert(QStringLiteral("items"), QJsonArray{item});
+
+    const network::SyncBatchResult result =
+        processOps(processor, QJsonArray{op});
+    QVERIFY2(result.errors.isEmpty(), qPrintable(
+                 result.errors.isEmpty() ? QString() : result.errors.first().message));
+    QCOMPARE(result.applied.size(), 1);
+    QCOMPARE(result.applied.front().type, QStringLiteral("purchase"));
+
+    data::StockMovementRepository movements(db);
+    QCOMPARE(movements.sumByProductId(m_productId), 100 + 24);
+
+    const auto purchase =
+        data::PurchaseRepository(db).findById(result.applied.front().entityId);
+    QVERIFY(purchase.has_value());
+    QCOMPARE(purchase->totalCents, 24000LL);
+    const auto lines =
+        data::PurchaseItemRepository(db).findByPurchase(purchase->id);
+    QCOMPARE(lines.size(), 1);
+    QCOMPARE(lines.front().piecesReceived, 24LL);
+    QCOMPARE(lines.front().unitKind, QStringLiteral("package"));
 }
 
 void SyncServerTest::paymentRequiresOpenSession()

@@ -29,6 +29,7 @@
 #include <QUuid>
 
 #include <cmath>
+#include <limits>
 #include <map>
 #include <memory>
 #include <vector>
@@ -38,8 +39,13 @@
 #endif
 
 #if defined(Q_OS_ANDROID)
+#include <QFuture>
+#include <QPointer>
 #include <QVideoFrame>
 #include <QVideoSink>
+#include <QtConcurrent>
+#include <ReadBarcode.h>
+#include <atomic>
 #include <QBluetoothAddress>
 #include <QBluetoothDeviceDiscoveryAgent>
 #include <QBluetoothDeviceInfo>
@@ -61,7 +67,10 @@
 #include "data/occasion_repository.h"
 #include "data/occasion_service.h"
 #include "data/product_repository.h"
+#include "data/purchase_item_repository.h"
+#include "data/purchase_repository.h"
 #include "data/sale_item_repository.h"
+#include "data/supplier_repository.h"
 #include "data/sale_repository.h"
 #include "data/setting_repository.h"
 #include "data/supplier_invoice_repository.h"
@@ -69,6 +78,127 @@
 #include "network/sync_client.h"
 #include "network/sync_coordinator.h"
 #include "network/sync_protocol.h"
+
+// Decodes frames from the QML VideoSink. The sink emits every preview frame;
+// only every fifth one is converted, and the actual ZXing read runs on the
+// global thread pool. A single in-flight read is enough at camera frame rates.
+#if defined(Q_OS_ANDROID)
+class BarcodeScanner
+{
+public:
+    BarcodeScanner() = default;
+    ~BarcodeScanner()
+    {
+        stop();
+        if (m_decodeFuture.isRunning()) {
+            m_decodeFuture.waitForFinished();
+        }
+    }
+
+    void start(QObject* videoSink, std::function<void(const QString&)> callback)
+    {
+        stop();
+        m_callback = std::move(callback);
+
+        auto* sink = qobject_cast<QVideoSink*>(videoSink);
+        if (sink == nullptr) {
+            return;
+        }
+        ++m_generation;
+        m_sink = sink;
+        m_frameCounter = 0;
+        m_connection = QObject::connect(
+            sink, &QVideoSink::videoFrameChanged, &m_context,
+            [this](const QVideoFrame& frame) { onVideoFrame(frame); });
+    }
+
+    void stop()
+    {
+        ++m_generation;
+        if (m_connection) {
+            QObject::disconnect(m_connection);
+            m_connection = {};
+        }
+        m_sink.clear();
+        m_callback = {};
+    }
+
+private:
+    void onVideoFrame(const QVideoFrame& frame)
+    {
+        if (!frame.isValid()) {
+            return;
+        }
+        if (++m_frameCounter % 5 != 0) {
+            return;
+        }
+        if (m_decoding.exchange(true)) {
+            return;
+        }
+
+        const QImage image = frame.toImage();
+        if (image.isNull()) {
+            m_decoding = false;
+            return;
+        }
+
+        const quint64 generation = m_generation;
+        m_decodeFuture = QtConcurrent::run([this, image, generation]() {
+            QString text;
+            QImage working = image;
+            // A full-resolution preview is more than ZXing needs and makes the
+            // worker expensive; 1280px still resolves a dense QR code.
+            if (working.width() > 1280 || working.height() > 1280) {
+                working = working.scaled(1280, 1280, Qt::KeepAspectRatio,
+                                         Qt::FastTransformation);
+            }
+            const QImage gray = working.convertToFormat(QImage::Format_Grayscale8);
+            ZXing::ReaderOptions options;
+            options.setTryHarder(true);
+            const ZXing::Result result = ZXing::ReadBarcode(
+                ZXing::ImageView(gray.constBits(), gray.width(), gray.height(),
+                                 ZXing::ImageFormat::Lum,
+                                 static_cast<int>(gray.bytesPerLine())),
+                options);
+            if (result.isValid()) {
+                text = QString::fromStdString(result.text());
+            }
+
+            // Back to the scanner's own thread before touching QObject state or
+            // invoking the QML-facing callback.
+            QMetaObject::invokeMethod(
+                &m_context,
+                [this, text, generation]() {
+                    m_decoding = false;
+                    if (generation != m_generation) {
+                        return; // a scan was stopped/restarted while decoding
+                    }
+                    if (!text.isEmpty() && m_callback) {
+                        m_callback(text);
+                    }
+                },
+                Qt::QueuedConnection);
+        });
+    }
+
+    QPointer<QVideoSink> m_sink;
+    QObject m_context;
+    QMetaObject::Connection m_connection;
+    QFuture<void> m_decodeFuture;
+    std::atomic_bool m_decoding{false};
+    quint64 m_generation = 0;
+    int m_frameCounter = 0;
+    std::function<void(const QString&)> m_callback;
+};
+#else
+// Desktop tests compile the backend but never open a camera.
+class BarcodeScanner
+{
+public:
+    void start(QObject*, std::function<void(const QString&)>) {}
+    void stop() {}
+};
+#endif
 
 namespace {
 
@@ -405,6 +535,11 @@ app::core::Product productFromMap(const QVariantMap& data)
     product.packageSize = product.piecesPerPackage;
     product.packageBarcode = data.value(QStringLiteral("packageBarcode")).toString();
     product.packageCostCents = data.value(QStringLiteral("packageCostCents")).toLongLong();
+    product.palletBarcode = data.value(QStringLiteral("palletBarcode")).toString();
+    product.piecesPerPallet = data.value(QStringLiteral("piecesPerPallet"), 1).toInt();
+    if (product.piecesPerPallet < 1) {
+        product.piecesPerPallet = 1;
+    }
     product.isQuickItem = data.value(QStringLiteral("isQuickItem"), false).toBool();
     product.restockDays = data.value(QStringLiteral("restockDays"), 1).toInt();
     product.lastRestockedAt = data.value(QStringLiteral("lastRestockedAt")).toString();
@@ -431,6 +566,8 @@ QJsonObject productToJson(const app::core::Product& product)
     obj.insert(QStringLiteral("packageBarcode"), product.packageBarcode);
     obj.insert(QStringLiteral("packageCostCents"),
                static_cast<double>(product.packageCostCents));
+    obj.insert(QStringLiteral("palletBarcode"), product.palletBarcode);
+    obj.insert(QStringLiteral("piecesPerPallet"), product.piecesPerPallet);
     obj.insert(QStringLiteral("isQuickItem"), product.isQuickItem);
     obj.insert(QStringLiteral("restockDays"), product.restockDays);
     obj.insert(QStringLiteral("lastRestockedAt"), product.lastRestockedAt);
@@ -579,6 +716,7 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     : QObject(parent)
     , m_db(db)
 {
+    m_barcodeScanner = std::make_unique<BarcodeScanner>();
     loadStoredConnection();
     // Mint (or read back) the stable id this device syncs under. Doing it here,
     // not at first sale, means the Réglages page has something to show before
@@ -589,6 +727,7 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     refreshSupplierInvoices();
     refreshOccasions();
     refreshCustomers();
+    refreshRecentPurchases();
 
     // A drained queue is always safe to retry: the server's applied_ops journal
     // makes the same opId idempotent. Anything that was pending when the app was
@@ -648,6 +787,9 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
 
 AndroidBackend::~AndroidBackend()
 {
+    if (m_barcodeScanner) {
+        m_barcodeScanner->stop();
+    }
     if (m_flushThread != nullptr) {
         m_flushThread->wait();
     }
@@ -1023,6 +1165,8 @@ void AndroidBackend::refresh()
         row.insert(QStringLiteral("packageBarcode"), product.packageBarcode);
         row.insert(QStringLiteral("packageCostCents"),
                    QVariant::fromValue(static_cast<qlonglong>(product.packageCostCents)));
+        row.insert(QStringLiteral("palletBarcode"), product.palletBarcode);
+        row.insert(QStringLiteral("piecesPerPallet"), product.piecesPerPallet);
         row.insert(QStringLiteral("isQuickItem"), product.isQuickItem);
         row.insert(QStringLiteral("restockDays"), product.restockDays);
         row.insert(QStringLiteral("lastRestockedAt"), product.lastRestockedAt);
@@ -1530,6 +1674,23 @@ void AndroidBackend::uploadPendingSupplierInvoices()
     }
     for (const QString& uuid : uuids) {
         uploadSupplierInvoice(uuid);
+    }
+}
+
+void AndroidBackend::startBarcodeScan(QObject* videoSink)
+{
+    if (!m_barcodeScanner) {
+        return;
+    }
+    m_barcodeScanner->start(videoSink, [this](const QString& text) {
+        emit barcodeDetected(text);
+    });
+}
+
+void AndroidBackend::stopBarcodeScan()
+{
+    if (m_barcodeScanner) {
+        m_barcodeScanner->stop();
     }
 }
 
@@ -2672,6 +2833,82 @@ bool AndroidBackend::sendDebtSale(const QVariantList& items, double totalAmount,
     return true;
 }
 
+bool AndroidBackend::recordPurchase(int productId, long long piecesConsumed,
+                                    double totalCost)
+{
+    setLastError(QString());
+    if (productId == 0 || piecesConsumed <= 0) {
+        setLastError(QStringLiteral("invalid purchase line"));
+        emit syncStatusChanged(QStringLiteral("Achat refusé : ligne invalide"));
+        return false;
+    }
+    if (!std::isfinite(totalCost) || totalCost < 0.0
+        || totalCost > static_cast<double>(std::numeric_limits<long long>::max()) / 100.0) {
+        setLastError(QStringLiteral("invalid purchase total"));
+        emit syncStatusChanged(QStringLiteral("Achat refusé : coût invalide"));
+        return false;
+    }
+    const long long totalCostCents = std::llround(totalCost * 100.0);
+
+    app::data::DeviceLedgerService ledger(m_db);
+    const app::data::DeviceOpResult saved =
+        ledger.recordPurchase(productId, piecesConsumed, totalCostCents);
+    if (!saved.ok) {
+        setLastError(saved.error);
+        emit syncStatusChanged(QStringLiteral("Achat échoué : %1").arg(saved.error));
+        return false;
+    }
+
+    refresh();
+    refreshRecentPurchases();
+    refreshPendingCount();
+    emit syncStatusChanged(QStringLiteral("Achat enregistré (#%1)").arg(saved.entityId));
+    scheduleFlush();
+    return true;
+}
+
+void AndroidBackend::refreshRecentPurchases()
+{
+    QVariantList rows;
+    app::data::SupplierRepository suppliers(m_db);
+    QHash<int, QString> supplierNames;
+    const auto records = app::data::PurchaseRepository(m_db).findAll();
+    for (const app::core::Purchase& purchase : records) {
+        if (rows.size() >= 50) {
+            break;
+        }
+        const auto items =
+            app::data::PurchaseItemRepository(m_db).findByPurchase(purchase.id);
+        long long pieces = 0;
+        QString productName;
+        for (const app::core::PurchaseItem& item : items) {
+            pieces += item.piecesReceived > 0 ? item.piecesReceived : item.quantity;
+            if (productName.isEmpty()) {
+                productName = item.description;
+            }
+        }
+        if (productName.isEmpty()) {
+            productName = QStringLiteral("—");
+        }
+        if (!supplierNames.contains(purchase.supplierId)) {
+            const auto supplier = suppliers.findById(purchase.supplierId);
+            supplierNames.insert(purchase.supplierId,
+                                 supplier.has_value() ? supplier->name : QString());
+        }
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), purchase.id);
+        row.insert(QStringLiteral("date"), purchase.purchasedAt);
+        row.insert(QStringLiteral("productName"), productName);
+        row.insert(QStringLiteral("supplierName"), supplierNames.value(purchase.supplierId));
+        row.insert(QStringLiteral("pieces"), QVariant::fromValue(pieces));
+        row.insert(QStringLiteral("totalCents"),
+                   QVariant::fromValue(purchase.totalCents));
+        rows.append(row);
+    }
+    m_recentPurchases = rows;
+    emit purchasesChanged();
+}
+
 void AndroidBackend::syncCustomers()
 {
     setLastError(QString());
@@ -3181,8 +3418,9 @@ void AndroidBackend::syncProducts()
             "INSERT INTO products (id, barcode, name, cost_price_cents, sale_price_cents, "
             "quantity, unit, package_size, active, sold_by_weight, package_name, "
             "pieces_per_package, package_barcode, package_cost_cents, "
-            "is_quick_item, restock_days, last_restocked_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "is_quick_item, restock_days, last_restocked_at, pallet_barcode, "
+            "pieces_per_pallet) "
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
             "ON CONFLICT(id) DO UPDATE SET "
             "barcode = excluded.barcode, name = excluded.name, "
             "cost_price_cents = excluded.cost_price_cents, "
@@ -3196,7 +3434,9 @@ void AndroidBackend::syncProducts()
             "package_cost_cents = excluded.package_cost_cents, "
             "is_quick_item = excluded.is_quick_item, "
             "restock_days = excluded.restock_days, "
-            "last_restocked_at = excluded.last_restocked_at"));
+            "last_restocked_at = excluded.last_restocked_at, "
+            "pallet_barcode = excluded.pallet_barcode, "
+            "pieces_per_pallet = excluded.pieces_per_pallet"));
         for (const QJsonValue& v : arr) {
             const QJsonObject obj = v.toObject();
             const int id = obj.value(QStringLiteral("id")).toInt();
@@ -3220,6 +3460,8 @@ void AndroidBackend::syncProducts()
             upsert.addBindValue(obj.value(QStringLiteral("isQuickItem")).toBool() ? 1 : 0);
             upsert.addBindValue(obj.value(QStringLiteral("restockDays")).toInt(0));
             upsert.addBindValue(textOrEmpty(obj.value(QStringLiteral("lastRestockedAt"))));
+            upsert.addBindValue(optionalText(obj.value(QStringLiteral("palletBarcode"))));
+            upsert.addBindValue(obj.value(QStringLiteral("piecesPerPallet")).toInt(1));
             if (!upsert.exec()) {
                 const QString detail = upsert.lastError().text();
                 qWarning() << "android product sync: upsert failed:" << detail;

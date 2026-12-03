@@ -55,6 +55,7 @@ private:
     SyncAppliedOp applySale(const QJsonObject& json, int cashSessionId, QString* error);
     SyncAppliedOp applyDebt(const QJsonObject& json, QString* error);
     SyncAppliedOp applyPayment(const QJsonObject& json, int cashSessionId, QString* error);
+    SyncAppliedOp applyPurchase(const QJsonObject& json, QString* error);
 
     app::data::Database& m_db;
     app::data::SaleService m_sales;

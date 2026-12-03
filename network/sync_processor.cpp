@@ -9,7 +9,15 @@
 #include <climits>
 
 #include "cash_session_repository.h"
+#include "product_repository.h"
+#include "purchase_item_repository.h"
+#include "purchase_repository.h"
+#include "stock_movement_repository.h"
+#include "supplier_repository.h"
 #include "sync_protocol.h"
+#include "core/purchase.h"
+#include "core/purchase_item.h"
+#include "core/supplier.h"
 #include "core/sync_operation_codec.h"
 
 namespace app::network {
@@ -25,6 +33,8 @@ QString opTypeString(app::core::SyncOpType type)
         return QStringLiteral("customer_debt");
     case app::core::SyncOpType::CustomerPayment:
         return QStringLiteral("customer_payment");
+    case app::core::SyncOpType::Purchase:
+        return QStringLiteral("purchase");
     }
     return QString();
 }
@@ -206,6 +216,9 @@ void SyncProcessor::applyBatch(const QJsonArray& ops,
             applied = applyPayment(op, open->id, &error);
             break;
         }
+        case static_cast<int>(app::core::SyncOpType::Purchase):
+            applied = applyPurchase(op, &error);
+            break;
         default:
             error = QStringLiteral("unknown operation type %1").arg(type);
             break;
@@ -430,6 +443,226 @@ SyncAppliedOp SyncProcessor::applyDebt(const QJsonObject& json, QString* error)
     applied.totalCents = result.totalCents;
     applied.cogsCents = result.cogsCents;
     applied.alreadyApplied = result.alreadyApplied;
+    return applied;
+}
+
+SyncAppliedOp SyncProcessor::applyPurchase(const QJsonObject& json, QString* error)
+{
+    SyncAppliedOp applied;
+    applied.opId = json.value(QStringLiteral("opId")).toInt();
+    applied.type = QStringLiteral("purchase");
+
+    QString reason;
+    long long totalCostCents = 0;
+    if (!app::core::SyncOpCodec::readExactInteger(
+            json.value(QStringLiteral("amountCents")),
+            QStringLiteral("amountCents of purchase"), &totalCostCents, &reason)) {
+        *error = reason;
+        return applied;
+    }
+    if (totalCostCents < 0) {
+        *error = QStringLiteral("purchase total cannot be negative");
+        return applied;
+    }
+
+    const QJsonArray itemsJson = json.value(QStringLiteral("items")).toArray();
+    if (itemsJson.isEmpty()) {
+        *error = QStringLiteral("purchase has no items");
+        return applied;
+    }
+
+    struct ParsedLine {
+        int productId = 0;
+        long long quantity = 0;
+        long long pieces = 0;
+        QString unitKind;
+    };
+    QVector<ParsedLine> lines;
+    lines.reserve(itemsJson.size());
+    long long totalPieces = 0;
+    for (int index = 0; index < itemsJson.size(); ++index) {
+        const QJsonValue value = itemsJson.at(index);
+        if (!value.isObject()) {
+            *error = QStringLiteral("purchase item is not an object");
+            return applied;
+        }
+        const QJsonObject itemJson = value.toObject();
+        ParsedLine line;
+        line.productId = itemJson.value(QStringLiteral("productId")).toInt();
+        if (line.productId == 0) {
+            *error = QStringLiteral("purchase item has no product id");
+            return applied;
+        }
+        if (!app::core::SyncOpCodec::readExactInteger(
+                itemJson.value(QStringLiteral("quantity")),
+                QStringLiteral("quantity of purchase item %1").arg(index),
+                &line.quantity, &reason)) {
+            *error = reason;
+            return applied;
+        }
+        if (itemJson.contains(QStringLiteral("piecesConsumed"))) {
+            if (!app::core::SyncOpCodec::readExactInteger(
+                    itemJson.value(QStringLiteral("piecesConsumed")),
+                    QStringLiteral("piecesConsumed of purchase item %1").arg(index),
+                    &line.pieces, &reason)) {
+                *error = reason;
+                return applied;
+            }
+        }
+        if (line.pieces <= 0) {
+            line.pieces = line.quantity;
+        }
+        if (line.pieces <= 0) {
+            *error = QStringLiteral("purchase item %1 has no positive quantity").arg(index);
+            return applied;
+        }
+        line.unitKind = itemJson.value(QStringLiteral("unitKind")).toString();
+        if (line.pieces > LLONG_MAX - totalPieces) {
+            *error = QStringLiteral("purchase piece count overflows");
+            return applied;
+        }
+        totalPieces += line.pieces;
+        lines.append(line);
+    }
+
+    const QString deviceId = json.value(QStringLiteral("deviceId")).toString();
+    QDateTime occurredAt;
+    if (!readOccurredAt(json, &occurredAt, error)) {
+        return applied;
+    }
+    if (!occurredAt.isValid()) {
+        occurredAt = QDateTime::currentDateTime();
+    }
+
+    if (!m_db.beginWriteTransaction()) {
+        *error = m_db.lastError();
+        return applied;
+    }
+
+    auto rollbackWith = [this](const QString& message) {
+        m_db.rollback();
+        return message;
+    };
+
+    app::data::SupplierRepository suppliers(m_db);
+    QString supplierName = json.value(QStringLiteral("supplierName")).toString().trimmed();
+    if (supplierName.isEmpty()) {
+        supplierName = QStringLiteral("Achats téléphone");
+    }
+    std::optional<app::core::Supplier> supplier = suppliers.findByName(supplierName);
+    int supplierId = supplier.has_value() ? supplier->id : 0;
+    if (supplierId == 0) {
+        app::core::Supplier created;
+        created.name = supplierName;
+        supplierId = suppliers.save(created);
+        if (supplierId == 0) {
+            *error = rollbackWith(m_db.lastError().isEmpty()
+                                      ? QStringLiteral("the purchase supplier could not be created")
+                                      : m_db.lastError());
+            return applied;
+        }
+    }
+
+    const QString now = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    app::core::Purchase header;
+    header.supplierId = supplierId;
+    header.invoiceNumber = QStringLiteral("");
+    header.purchasedAt = occurredAt.toString(Qt::ISODateWithMs);
+    header.subtotalCents = totalCostCents;
+    header.vatCents = 0;
+    header.totalCents = totalCostCents;
+    header.paidCents = 0;
+    header.method = app::core::SupplierPaymentMethod::Credit;
+    header.addToStock = true;
+    header.note = json.value(QStringLiteral("note")).toString();
+    if (header.note.isEmpty()) {
+        header.note = QStringLiteral("Achat téléphone");
+    }
+    header.createdAt = now;
+    const int purchaseId = app::data::PurchaseRepository(m_db).insert(header);
+    if (purchaseId == 0) {
+        *error = rollbackWith(m_db.lastError().isEmpty()
+                                  ? QStringLiteral("the purchase could not be inserted")
+                                  : m_db.lastError());
+        return applied;
+    }
+
+    app::data::PurchaseItemRepository purchaseItems(m_db);
+    app::data::StockMovementRepository movements(m_db);
+    app::data::ProductRepository products(m_db);
+
+    long long allocated = 0;
+    for (int index = 0; index < lines.size(); ++index) {
+        const ParsedLine& line = lines.at(index);
+        const std::optional<app::core::Product> product = products.findById(line.productId);
+        if (!product.has_value()) {
+            *error = rollbackWith(QStringLiteral("purchase item references unknown product %1")
+                                      .arg(line.productId));
+            return applied;
+        }
+
+        long long lineTotal = index == lines.size() - 1
+            ? totalCostCents - allocated
+            : static_cast<long long>(
+                  (static_cast<long double>(totalCostCents) * line.pieces) / totalPieces);
+        allocated += lineTotal;
+        const long long unitPrice = line.pieces > 0 ? lineTotal / line.pieces : 0;
+
+        app::core::PurchaseItem item;
+        item.purchaseId = purchaseId;
+        item.productId = line.productId;
+        item.description = product->name;
+        item.quantity = line.quantity > 0 ? line.quantity : line.pieces;
+        item.unit = product->unit.isEmpty() ? QStringLiteral("piece") : product->unit;
+        item.unitPriceCents = unitPrice;
+        item.totalCents = lineTotal;
+        item.unitKind = line.unitKind.isEmpty() ? QStringLiteral("piece") : line.unitKind;
+        item.piecesReceived = line.pieces;
+        if (purchaseItems.insert(item) == 0) {
+            *error = rollbackWith(m_db.lastError());
+            return applied;
+        }
+
+        app::core::StockMovement movement;
+        movement.productId = line.productId;
+        movement.delta = line.pieces;
+        movement.reason = QStringLiteral("purchase");
+        movement.reference = QStringLiteral("Purchase #%1").arg(purchaseId);
+        movement.createdAt = QDateTime::currentDateTime();
+        if (movements.insert(movement) == 0) {
+            *error = rollbackWith(m_db.lastError());
+            return applied;
+        }
+
+        if (!products.updateAverageCost(line.productId, product->quantity,
+                                        product->costPriceCents, line.pieces,
+                                        unitPrice)) {
+            *error = rollbackWith(m_db.lastError());
+            return applied;
+        }
+    }
+
+    app::core::AppliedOpRecord record;
+    record.deviceId = deviceId;
+    record.opId = applied.opId;
+    record.opType = static_cast<int>(app::core::SyncOpType::Purchase);
+    record.entityId = purchaseId;
+    record.totalCents = totalCostCents;
+    record.appliedAt = QDateTime::currentDateTime();
+    if (m_appliedOps.insert(record) == 0) {
+        *error = rollbackWith(m_db.lastError().isEmpty()
+                                  ? QStringLiteral("the purchase could not be journalled")
+                                  : m_db.lastError());
+        return applied;
+    }
+
+    if (!m_db.commit()) {
+        *error = m_db.lastError();
+        return applied;
+    }
+
+    applied.entityId = purchaseId;
+    applied.totalCents = totalCostCents;
     return applied;
 }
 

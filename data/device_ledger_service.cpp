@@ -27,6 +27,9 @@ DeviceLedgerService::DeviceLedgerService(Database& db, const QString& deviceId)
     , m_products(db)
     , m_sales(db)
     , m_saleItems(db)
+    , m_purchases(db)
+    , m_purchaseItems(db)
+    , m_suppliers(db)
     , m_customerTransactions(db)
     , m_customerTransactionItems(db)
     , m_stockMovements(db)
@@ -61,7 +64,8 @@ bool DeviceLedgerService::rejectWithoutIdentity(DeviceOpResult* result) const
 
 int DeviceLedgerService::mintAndEnqueue(core::SyncOpType type, int entityId, long long totalCents,
                                         const QVector<core::SaleItem>& resolved, const QString& note,
-                                        QString* error, long long adjustmentCents, int occasionId)
+                                        QString* error, long long adjustmentCents, int occasionId,
+                                        const QString& supplierName)
 {
     const int opId = m_syncSequence.nextOpId();
     if (opId == 0) {
@@ -80,6 +84,7 @@ int DeviceLedgerService::mintAndEnqueue(core::SyncOpType type, int entityId, lon
     op.occasionId = occasionId;
     op.occurredAt = QDateTime::currentDateTime();
     op.note = note;
+    op.supplierName = supplierName;
     op.deviceId = m_deviceId;
 
     op.items.reserve(resolved.size());
@@ -489,6 +494,155 @@ DeviceOpResult DeviceLedgerService::recordCustomerPayment(int customerId, long l
     result.opId = opId;
     result.entityId = paymentId;
     result.totalCents = amountCents;
+    return result;
+}
+
+DeviceOpResult DeviceLedgerService::recordPurchase(int productId, long long piecesConsumed,
+                                                   long long totalCostCents,
+                                                   const QString& supplierName)
+{
+    DeviceOpResult result;
+    if (rejectWithoutIdentity(&result)) {
+        return result;
+    }
+    if (productId == 0 || piecesConsumed <= 0) {
+        result.error = QStringLiteral("purchase needs a product and a positive piece count");
+        return result;
+    }
+    if (totalCostCents < 0) {
+        result.error = QStringLiteral("purchase total cannot be negative");
+        return result;
+    }
+
+    if (!m_db.beginWriteTransaction()) {
+        result.error = m_db.lastError();
+        return result;
+    }
+
+    const std::optional<core::Product> product = m_products.findById(productId);
+    if (!product.has_value()) {
+        m_db.rollback();
+        result.error = QStringLiteral("unknown product id %1").arg(productId);
+        return result;
+    }
+
+    // Purchases must belong to a supplier row. A phone purchase without a named
+    // supplier goes to one stable account so it is visible and reconcilable on
+    // the PC instead of being rejected for a missing foreign key.
+    QString resolvedSupplier = supplierName.trimmed();
+    if (resolvedSupplier.isEmpty()) {
+        resolvedSupplier = QStringLiteral("Achats téléphone");
+    }
+    std::optional<core::Supplier> supplier = m_suppliers.findByName(resolvedSupplier);
+    int supplierId = supplier.has_value() ? supplier->id : 0;
+    if (supplierId == 0) {
+        core::Supplier created;
+        created.name = resolvedSupplier;
+        supplierId = m_suppliers.save(created);
+        if (supplierId == 0) {
+            m_db.rollback();
+            result.error = m_db.lastError().isEmpty()
+                ? QStringLiteral("the purchase supplier could not be created")
+                : m_db.lastError();
+            return result;
+        }
+    }
+
+    const QString now = QDateTime::currentDateTime().toString(Qt::ISODateWithMs);
+    core::Purchase header;
+    header.supplierId = supplierId;
+    header.invoiceNumber = QStringLiteral("");
+    header.purchasedAt = now;
+    header.subtotalCents = totalCostCents;
+    header.vatCents = 0;
+    header.totalCents = totalCostCents;
+    header.paidCents = 0;
+    header.method = core::SupplierPaymentMethod::Credit;
+    header.addToStock = true;
+    header.note = QStringLiteral("Achat téléphone");
+    header.createdAt = now;
+    const int purchaseId = m_purchases.insert(header);
+    if (purchaseId == 0) {
+        m_db.rollback();
+        result.error = m_db.lastError();
+        return result;
+    }
+
+    const bool weighted = product->soldByWeight;
+    const long long unitPriceCents = totalCostCents / piecesConsumed;
+    core::PurchaseItem line;
+    line.purchaseId = purchaseId;
+    line.productId = productId;
+    line.description = product->name;
+    line.quantity = piecesConsumed;
+    line.unit = weighted ? QStringLiteral("kg")
+                         : (product->unit.isEmpty() ? QStringLiteral("piece")
+                                                    : product->unit);
+    line.unitPriceCents = unitPriceCents;
+    line.totalCents = totalCostCents;
+    line.unitKind = weighted ? QStringLiteral("weight") : QStringLiteral("piece");
+    line.piecesReceived = piecesConsumed;
+    if (m_purchaseItems.insert(line) == 0) {
+        m_db.rollback();
+        result.error = m_db.lastError();
+        return result;
+    }
+
+    core::StockMovement movement;
+    movement.productId = productId;
+    movement.delta = piecesConsumed;
+    movement.reason = QStringLiteral("purchase");
+    movement.reference = QStringLiteral("Purchase #%1").arg(purchaseId);
+    movement.createdAt = QDateTime::currentDateTime();
+    if (m_stockMovements.insert(movement) == 0) {
+        m_db.rollback();
+        result.error = m_db.lastError();
+        return result;
+    }
+
+    if (!m_products.updateAverageCost(productId, product->quantity,
+                                      product->costPriceCents, piecesConsumed,
+                                      unitPriceCents)) {
+        m_db.rollback();
+        result.error = m_db.lastError();
+        return result;
+    }
+
+    core::SaleItem syncLine;
+    syncLine.productId = productId;
+    syncLine.quantity = piecesConsumed;
+    syncLine.unitPriceCents = unitPriceCents;
+    syncLine.unitKind = line.unitKind;
+    syncLine.piecesConsumed = piecesConsumed;
+
+    QString error;
+    const int opId = mintAndEnqueue(core::SyncOpType::Purchase, purchaseId, totalCostCents,
+                                    QVector<core::SaleItem>{syncLine},
+                                    QStringLiteral("Achat téléphone"), &error, 0, 0,
+                                    resolvedSupplier);
+    if (opId == 0) {
+        m_db.rollback();
+        result.error = error;
+        return result;
+    }
+
+    if (!writeDeviceAudit(m_db, m_deviceId, QStringLiteral("purchase"), purchaseId)) {
+        m_db.rollback();
+        result.error = m_db.lastError().isEmpty()
+            ? QStringLiteral("the purchase could not be recorded in the audit log")
+            : m_db.lastError();
+        return result;
+    }
+
+    if (!m_db.commit()) {
+        result.error = m_db.lastError();
+        return result;
+    }
+
+    result.ok = true;
+    result.opId = opId;
+    result.entityId = purchaseId;
+    result.totalCents = totalCostCents;
     return result;
 }
 

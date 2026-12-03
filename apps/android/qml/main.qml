@@ -30,6 +30,8 @@ ApplicationWindow {
 
         InvoicesPage {}
 
+        PurchasesPage {}
+
         OccasionsPage {}
 
         SupplierInvoicePage {}
@@ -92,6 +94,15 @@ ApplicationWindow {
         }
 
         TabButton {
+            text: qsTr("Achats")
+            font.pixelSize: Theme.fontCaption
+            font.weight: checked ? Theme.weightBold : Theme.weightRegular
+            Material.foreground: checked ? Theme.primary : Theme.textMuted
+            leftPadding: 4
+            rightPadding: 4
+        }
+
+        TabButton {
             text: qsTr("Occasions")
             font.pixelSize: Theme.fontCaption
             font.weight: checked ? Theme.weightBold : Theme.weightRegular
@@ -101,7 +112,7 @@ ApplicationWindow {
         }
 
         TabButton {
-            text: qsTr("Achats")
+            text: qsTr("Réceptions")
             font.pixelSize: Theme.fontCaption
             font.weight: checked ? Theme.weightBold : Theme.weightRegular
             Material.foreground: checked ? Theme.primary : Theme.textMuted
@@ -129,7 +140,7 @@ ApplicationWindow {
         z: 1000
 
         onChoosePc: {
-            navigation.currentIndex = 6
+            navigation.currentIndex = navigation.count - 1 // Réglages is last
             backend.completeSetup(false)
         }
 

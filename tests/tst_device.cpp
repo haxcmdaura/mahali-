@@ -11,6 +11,8 @@
 #include "data/customer_transaction_repository.h"
 #include "data/device_ledger_service.h"
 #include "data/product_repository.h"
+#include "data/purchase_item_repository.h"
+#include "data/purchase_repository.h"
 #include "data/payment_repository.h"
 #include "data/sale_repository.h"
 #include "data/stock_movement_repository.h"
@@ -33,6 +35,7 @@ private slots:
     void device_audit_actor_uses_device_id();
     void recordSaleMintsAReceiptNumber();
     void recordCustomerDebtMintsAReceiptNumber();
+    void recordPurchaseIncreasesStockAndQueuesOp();
     void cleanup();
 
 private:
@@ -330,6 +333,42 @@ void DeviceLedgerTest::recordCustomerDebtMintsAReceiptNumber()
     QVERIFY(transaction.has_value());
     QCOMPARE(transaction->receiptNumber,
              QStringLiteral("A-%1-0001").arg(QDate::currentDate().year()));
+}
+
+void DeviceLedgerTest::recordPurchaseIncreasesStockAndQueuesOp()
+{
+    data::Database db(m_dbPath);
+    data::DeviceLedgerService service(db, m_deviceId);
+
+    const data::DeviceOpResult result =
+        service.recordPurchase(m_productId, 12, 12000);
+    QVERIFY2(result.ok, qPrintable(result.error));
+    QVERIFY(result.opId > 0);
+    QCOMPARE(result.totalCents, 12000LL);
+
+    // Stock rises by the pieces received, not by the carton count.
+    data::StockMovementRepository movements(db);
+    QCOMPARE(movements.sumByProductId(m_productId), 112);
+
+    // Purchase header and line exist locally.
+    const auto purchase = data::PurchaseRepository(db).findById(result.entityId);
+    QVERIFY(purchase.has_value());
+    QCOMPARE(purchase->totalCents, 12000LL);
+    const auto items = data::PurchaseItemRepository(db).findByPurchase(result.entityId);
+    QCOMPARE(items.size(), 1);
+    QCOMPARE(items.front().productId.value_or(0), m_productId);
+    QCOMPARE(items.front().piecesReceived, 12LL);
+
+    // The outbox carries a Purchase op with the same opId, supplier and pieces.
+    data::SyncOutboxRepository outbox(db);
+    const auto entries = outbox.findPending(10);
+    QCOMPARE(entries.size(), 1);
+    QCOMPARE(entries.front().op.opId, result.opId);
+    QCOMPARE(entries.front().op.type, core::SyncOpType::Purchase);
+    QCOMPARE(entries.front().op.amountCents, 12000LL);
+    QCOMPARE(entries.front().op.supplierName, QStringLiteral("Achats téléphone"));
+    QCOMPARE(entries.front().op.items.size(), 1);
+    QCOMPARE(entries.front().op.items.front().piecesConsumed, 12LL);
 }
 
 QTEST_GUILESS_MAIN(DeviceLedgerTest)

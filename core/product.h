@@ -37,6 +37,10 @@ struct Product {
     // division rounds, and the remainder it drops is what a shelf price has to be
     // checked against — a rounded cost cannot be audited afterwards.
     long long packageCostCents = 0;
+    // Wholesale pallet level: its own barcode and how many pieces one pallet
+    // holds. Empty/1 means the product has no pallet definition.
+    QString palletBarcode = QStringLiteral("");
+    int piecesPerPallet = 1;
     // Whether this product was deliberately added to the quick-items bar. A blank
     // barcode alone no longer puts a product there.
     bool isQuickItem = false;

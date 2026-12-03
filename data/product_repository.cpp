@@ -43,13 +43,18 @@ core::Product productFromQuery(const QSqlQuery& query)
     product.isQuickItem = query.value(14).toInt() != 0;
     product.restockDays = query.value(15).toInt();
     product.lastRestockedAt = query.value(16).toString();
+    product.palletBarcode = query.value(17).toString();
+    product.piecesPerPallet = query.value(18).toInt();
+    if (product.piecesPerPallet < 1) {
+        product.piecesPerPallet = 1;
+    }
     return product;
 }
 
 const char* kProductColumns =
     "id, barcode, name, cost_price_cents, sale_price_cents, quantity, unit, package_size, active, "
     "sold_by_weight, package_name, pieces_per_package, package_barcode, package_cost_cents, "
-    "is_quick_item, restock_days, last_restocked_at";
+    "is_quick_item, restock_days, last_restocked_at, pallet_barcode, pieces_per_pallet";
 
 const char* kQuickItemsFilter = "active = 1 AND is_quick_item = 1";
 
@@ -190,8 +195,9 @@ int ProductRepository::save(const core::Product& product)
             QStringLiteral("INSERT INTO products "
                            "(barcode, name, cost_price_cents, sale_price_cents, quantity, unit, package_size, active, sold_by_weight, "
                            "package_name, pieces_per_package, package_barcode, package_cost_cents, "
-                           "is_quick_item, restock_days, last_restocked_at) "
-                           "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+                           "is_quick_item, restock_days, last_restocked_at, pallet_barcode, "
+                           "pieces_per_pallet) "
+                           "VALUES (?, ?, ?, ?, 0, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
         query.addBindValue(barcodeVariant(product.barcode));
         query.addBindValue(product.name);
         query.addBindValue(product.costPriceCents);
@@ -212,6 +218,8 @@ int ProductRepository::save(const core::Product& product)
         query.addBindValue(product.isQuickItem ? 1 : 0);
         query.addBindValue(product.restockDays);
         query.addBindValue(lastRestockedOrDefault(product.lastRestockedAt));
+        query.addBindValue(barcodeVariant(product.palletBarcode));
+        query.addBindValue(product.piecesPerPallet > 0 ? product.piecesPerPallet : 1);
         if (!query.exec()) {
             m_db.recordError(query.lastError(), QStringLiteral("ProductRepository::save"));
             return 0;
@@ -225,7 +233,7 @@ int ProductRepository::save(const core::Product& product)
                        "unit = ?, package_size = ?, active = ?, sold_by_weight = ?, "
                        "package_name = ?, pieces_per_package = ?, package_barcode = ?, "
                        "package_cost_cents = ?, is_quick_item = ?, restock_days = ?, "
-                       "last_restocked_at = ? "
+                       "last_restocked_at = ?, pallet_barcode = ?, pieces_per_pallet = ? "
                        "WHERE id = ?"));
     query.addBindValue(barcodeVariant(product.barcode));
     query.addBindValue(product.name);
@@ -246,6 +254,8 @@ int ProductRepository::save(const core::Product& product)
     query.addBindValue(product.isQuickItem ? 1 : 0);
     query.addBindValue(product.restockDays);
     query.addBindValue(lastRestockedOrDefault(product.lastRestockedAt));
+    query.addBindValue(barcodeVariant(product.palletBarcode));
+    query.addBindValue(product.piecesPerPallet > 0 ? product.piecesPerPallet : 1);
     query.addBindValue(product.id);
     if (!query.exec()) {
         m_db.recordError(query.lastError(), QStringLiteral("ProductRepository::save"));
@@ -261,8 +271,9 @@ int ProductRepository::insertWithId(const core::Product& product, int id, long l
         "INSERT INTO products "
         "(id, barcode, name, cost_price_cents, sale_price_cents, quantity, unit, package_size, "
         " active, sold_by_weight, package_name, pieces_per_package, package_barcode, "
-        " package_cost_cents, is_quick_item, restock_days, last_restocked_at) "
-        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+        " package_cost_cents, is_quick_item, restock_days, last_restocked_at, "
+        " pallet_barcode, pieces_per_pallet) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
     query.addBindValue(id);
     query.addBindValue(barcodeVariant(product.barcode));
     query.addBindValue(product.name);
@@ -280,6 +291,8 @@ int ProductRepository::insertWithId(const core::Product& product, int id, long l
     query.addBindValue(product.isQuickItem ? 1 : 0);
     query.addBindValue(product.restockDays);
     query.addBindValue(lastRestockedOrDefault(product.lastRestockedAt));
+    query.addBindValue(barcodeVariant(product.palletBarcode));
+    query.addBindValue(product.piecesPerPallet > 0 ? product.piecesPerPallet : 1);
     if (!query.exec()) {
         m_db.recordError(query.lastError(), QStringLiteral("ProductRepository::insertWithId"));
         return 0;
@@ -309,7 +322,7 @@ bool ProductRepository::update(const core::Product& product)
         "unit = ?, package_size = ?, active = ?, sold_by_weight = ?, "
         "package_name = ?, pieces_per_package = ?, package_barcode = ?, "
         "package_cost_cents = ?, is_quick_item = ?, restock_days = ?, "
-        "last_restocked_at = ? "
+        "last_restocked_at = ?, pallet_barcode = ?, pieces_per_pallet = ? "
         "WHERE id = ?"));
     query.addBindValue(barcodeVariant(product.barcode));
     query.addBindValue(product.name);
@@ -326,6 +339,8 @@ bool ProductRepository::update(const core::Product& product)
     query.addBindValue(product.isQuickItem ? 1 : 0);
     query.addBindValue(product.restockDays);
     query.addBindValue(lastRestockedOrDefault(product.lastRestockedAt));
+    query.addBindValue(barcodeVariant(product.palletBarcode));
+    query.addBindValue(product.piecesPerPallet > 0 ? product.piecesPerPallet : 1);
     query.addBindValue(product.id);
     if (!query.exec()) {
         m_db.recordError(query.lastError(), QStringLiteral("ProductRepository::update"));

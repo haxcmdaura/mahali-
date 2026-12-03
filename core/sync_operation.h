@@ -6,7 +6,7 @@
 
 namespace app::core {
 
-enum class SyncOpType { Sale, CustomerDebt, CustomerPayment };
+enum class SyncOpType { Sale, CustomerDebt, CustomerPayment, Purchase };
 
 struct SyncItem {
     int productId = 0;
@@ -35,6 +35,9 @@ struct SyncOperation {
     int occasionId = 0;
     QDateTime occurredAt;
     QString note = QStringLiteral("");
+    // Optional supplier name for a Purchase. Empty means "use the generic
+    // phone-purchases account" rather than failing the operation.
+    QString supplierName = QStringLiteral("");
     QString deviceId = QStringLiteral("");
     QVector<SyncItem> items;
 };
