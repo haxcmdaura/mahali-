@@ -15,5 +15,9 @@
          size set that used to sit next to it is gone: the .ico carries all six
          sizes on its own, so the window icon loads from this one entry. -->
     <file alias="icons/app.ico">../../apps/desktop/mahali-orange.ico</file>
+    <!-- Brand mark shown beside the "Mahali" wordmark and used as the window
+         icon. Kept as a separate resource so desktop and phone share the same
+         supplied logo.jpg. -->
+    <file alias="logos/app.jpg">../../logo.jpg</file>
   </qresource>
 </RCC>

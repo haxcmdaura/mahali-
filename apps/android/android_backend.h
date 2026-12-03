@@ -29,6 +29,9 @@ class AndroidBackend : public QObject
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY pendingCountChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
+    // False until the welcome screen has made the user choose PC sync or
+    // standalone. The flag is persisted so the screen never reappears.
+    Q_PROPERTY(bool isSetupCompleted READ isSetupCompleted NOTIFY setupCompletedChanged)
     Q_PROPERTY(QString serverUrl READ serverUrl WRITE setServerUrl NOTIFY connectionChanged)
     Q_PROPERTY(QString syncKey READ syncKey WRITE setSyncKey NOTIFY connectionChanged)
     Q_PROPERTY(QString deviceId READ deviceId NOTIFY connectionChanged)
@@ -70,6 +73,7 @@ public:
     int pendingCount() const { return m_pendingCount; }
     bool syncing() const { return m_syncing; }
 
+    bool isSetupCompleted() const { return m_setupCompleted; }
     QString serverUrl() const { return m_serverUrl; }
     QString syncKey() const { return m_syncKey; }
     QString deviceId() const { return m_deviceId; }
@@ -102,6 +106,10 @@ public:
     void setServerUrl(const QString& serverUrl);
     void setSyncKey(const QString& syncKey);
     void setDeviceName(const QString& deviceName);
+
+    // First-run choice. Standalone clears server_url so every sync/pull/push
+    // control hides; connected keeps the URL the Settings page will fill in.
+    Q_INVOKABLE void completeSetup(bool standaloneMode);
 
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void syncProducts();
@@ -219,6 +227,7 @@ signals:
     void pendingCountChanged();
     void syncingChanged();
     void connectionChanged();
+    void setupCompletedChanged();
     void connectionTestingChanged();
     void lastConnectionTestChanged();
     void connectionTested(bool ok, const QString& message);
@@ -288,6 +297,7 @@ private:
     int m_pendingCount = 0;
     bool m_loadingStoreSales = false;
     bool m_syncing = false;
+    bool m_setupCompleted = false;
     bool m_connectionTesting = false;
     bool m_flushScheduled = false;
     bool m_productSyncRunning = false;

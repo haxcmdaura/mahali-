@@ -77,6 +77,7 @@ Page {
                     kind: "secondary"
                     text: qsTr("Synchroniser les clients")
                     font.pixelSize: Theme.fontCaption
+                    visible: backend.serverUrl.length > 0
                     onClicked: {
                         root.syncStatus = qsTr("Synchronisation…")
                         backend.syncCustomers()

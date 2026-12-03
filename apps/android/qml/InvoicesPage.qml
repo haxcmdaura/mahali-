@@ -123,6 +123,8 @@ Page {
             // ── كل المتجر ── fetched from the PC ──
             ColumnLayout {
                 spacing: 8
+                // Standalone phones have no central sales feed.
+                visible: backend.serverUrl.length > 0
 
                 ColumnLayout {
                     Layout.fillWidth: true

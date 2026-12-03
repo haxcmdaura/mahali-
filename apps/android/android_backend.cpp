@@ -97,6 +97,7 @@ struct FlushOutcome {
     QString error;
 };
 
+const QString kSetupCompletedSetting = QStringLiteral("app_setup_completed");
 const QString kServerUrlSetting = QStringLiteral("android_server_url");
 const QString kSyncKeySetting = QStringLiteral("android_sync_key");
 const QString kDeviceNameSetting = QStringLiteral("android_device_name");
@@ -757,6 +758,32 @@ void AndroidBackend::loadStoredConnection()
     }
     m_customerBalanceBase.clear();
     readCustomerBalances(m_db, m_customerBalanceBase);
+    // New installs default to false. An install upgraded from an older build
+    // that already had a PC URL is treated as completed, so the welcome screen
+    // does not interrupt a shop that is already paired.
+    const auto setupChoice = settings.value(kSetupCompletedSetting);
+    m_setupCompleted = setupChoice.has_value()
+        ? (*setupChoice == QStringLiteral("1"))
+        : !m_serverUrl.isEmpty();
+}
+
+void AndroidBackend::completeSetup(bool standaloneMode)
+{
+    app::data::SettingRepository settings(m_db);
+    settings.set(kSetupCompletedSetting, QStringLiteral("1"));
+
+    if (standaloneMode) {
+        // Empty URL is the single switch the QML pages read to hide every
+        // sync/pull/push control. The sync key is kept in case the owner later
+        // re-enables a PC connection from Settings.
+        setServerUrl(QString());
+    }
+
+    if (m_setupCompleted) {
+        return;
+    }
+    m_setupCompleted = true;
+    emit setupCompletedChanged();
 }
 
 QString AndroidBackend::appVersion() const

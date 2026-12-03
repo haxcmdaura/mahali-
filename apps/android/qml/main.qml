@@ -118,4 +118,21 @@ ApplicationWindow {
             rightPadding: 4
         }
     }
+
+    // First-run gate. It sits in the window overlay, not in the StackLayout, so
+    // the tab bar is covered until the owner chooses PC sync or standalone.
+    WelcomePage {
+        id: welcomePage
+        parent: Overlay.overlay
+        anchors.fill: parent
+        visible: !backend.isSetupCompleted
+        z: 1000
+
+        onChoosePc: {
+            navigation.currentIndex = 6
+            backend.completeSetup(false)
+        }
+
+        onChooseStandalone: backend.completeSetup(true)
+    }
 }

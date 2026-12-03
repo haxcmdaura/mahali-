@@ -137,14 +137,14 @@ QT_QPA_PLATFORM=offscreen ./build/tests/tst_ui
 cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
 cmake --build build-release --parallel "$(nproc)"
 cd build-release
-cpack -G DEB                 # mahali_1.0.4_amd64.deb
+cpack -G DEB                 # mahali_1.2.5_amd64.deb
 cpack -G TGZ                 # أرشيف محمول بدون مدير حزم
 ```
 
 ثم:
 
 ```bash
-sudo apt install ./mahali_1.0.4_amd64.deb
+sudo apt install ./mahali_1.2.5_amd64.deb
 mahali-desktop
 ```
 
@@ -182,7 +182,7 @@ cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release `
     -DCMAKE_PREFIX_PATH=C:\Qt\6.7.2\mingw_64
 cmake --build build-release
 cd build-release
-cpack -G NSIS -C Release     # mahali-1.0.4-win64.exe
+cpack -G NSIS -C Release     # mahali-1.2.5-win64.exe
 ```
 
 قاعدة `install(CODE)` في `apps/desktop/CMakeLists.txt` تشغّل `windeployqt`

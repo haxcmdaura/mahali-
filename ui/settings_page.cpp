@@ -18,6 +18,7 @@
 #include <QPushButton>
 #include <QScrollArea>
 #include <QSignalBlocker>
+#include <QSizePolicy>
 #include <QTimer>
 #include <QVBoxLayout>
 
@@ -229,6 +230,11 @@ SettingsPage::SettingsPage(app::data::Database& db, QWidget* parent)
     m_checkUpdates = new QPushButton(tr("Vérifier les mises à jour"));
     m_checkUpdates->setObjectName(QStringLiteral("linkButton"));
     m_checkUpdates->setCursor(Qt::PointingHandCursor);
+    // The last control on the page: give it the whole card width and a real
+    // touch/click height so a longer translation cannot be clipped by the
+    // link-button stylesheet's size hint.
+    m_checkUpdates->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+    m_checkUpdates->setMinimumHeight(36);
 
     auto* backupNow = new QPushButton(tr("نسخ احتياطي الآن"));
     backupNow->setObjectName(QStringLiteral("backupNowButton"));
@@ -236,12 +242,20 @@ SettingsPage::SettingsPage(app::data::Database& db, QWidget* parent)
     restoreBackup->setObjectName(QStringLiteral("restoreBackupButton"));
     m_cleanupInactive = new QPushButton(tr("تنظيف المنتجات غير المستخدمة"));
     m_cleanupInactive->setObjectName(QStringLiteral("cleanupInactiveProductsButton"));
+
+    // Two rows, not one: the three Arabic labels do not fit side by side in a
+    // fixed-width card, and the last one was clipped at both ends. The two
+    // backup actions share the first row; the long cleanup action gets the full
+    // width below it.
+    for (QPushButton* button : {backupNow, restoreBackup, m_cleanupInactive}) {
+        button->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        button->setMinimumHeight(40);
+    }
     auto* backupRow = new QHBoxLayout;
     backupRow->setContentsMargins(0, 0, 0, 0);
     backupRow->setSpacing(8);
-    backupRow->addWidget(backupNow);
-    backupRow->addWidget(restoreBackup);
-    backupRow->addWidget(m_cleanupInactive);
+    backupRow->addWidget(backupNow, 1);
+    backupRow->addWidget(restoreBackup, 1);
 
     auto* card = makeCard();
     // Fixed rather than merely capped: a maximum alone leaves the card at its
@@ -255,6 +269,7 @@ SettingsPage::SettingsPage(app::data::Database& db, QWidget* parent)
     cardLayout->addSpacing(21);
     cardLayout->addWidget(m_save);
     cardLayout->addLayout(backupRow);
+    cardLayout->addWidget(m_cleanupInactive);
     cardLayout->addWidget(m_checkUpdates);
     cardLayout->addWidget(m_notice);
 

@@ -70,6 +70,8 @@ Page {
             RowLayout {
                 Layout.fillWidth: true
                 spacing: Theme.spacingSmall
+                // Standalone phones have no PC to pull from or push to.
+                visible: backend.serverUrl.length > 0
 
                 AppButton {
                     Layout.fillWidth: true

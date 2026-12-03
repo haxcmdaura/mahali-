@@ -123,6 +123,9 @@ Page {
                         Layout.fillWidth: true
                         Layout.topMargin: Theme.spacingSmall
                         spacing: Theme.spacingSmall
+                        // Standalone mode leaves serverUrl empty, so the PC-only
+                        // connection/sync actions disappear from Settings.
+                        visible: backend.serverUrl.length > 0
 
                         AppButton {
                             Layout.fillWidth: true

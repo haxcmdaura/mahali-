@@ -13,6 +13,7 @@
 #include <QGraphicsOpacityEffect>
 #include <QHBoxLayout>
 #include <QIcon>
+#include <QPixmap>
 #include <QShortcut>
 #include <QLabel>
 #include <QMessageBox>
@@ -178,7 +179,7 @@ MainWindow::MainWindow(app::data::Database& db, ServerController& controller, QW
         setGeometry(available);
     }
 
-    setWindowIcon(QIcon(QStringLiteral(":/mahali/icons/app.ico")));
+    setWindowIcon(QIcon(QStringLiteral(":/mahali/logos/app.jpg")));
 
     m_pages = new QStackedWidget;
     m_pages->setObjectName(QStringLiteral("content"));
@@ -1039,13 +1040,17 @@ void MainWindow::refreshThemeIcons()
     const QColor muted(dark ? QStringLiteral("#a3a3a3") : QStringLiteral("#64748b"));
 
     if (m_brandIcon) {
-        // The storefront pictogram rather than a letter. "M" was a stand-in for
-        // a mark that did not exist; the app icon has been in the binary all
-        // along, so the brand now shows the shop it is a till for. The colour is
-        // set here rather than in the stylesheet because the accent is a theme
-        // value, and a pixmap keeps the colour it was painted with: a theme
-        // switch has to repaint it, as it does every theme-coloured glyph.
-        m_brandIcon->setPixmap(appIcon(Icon::Shop, accent, 28).pixmap(28, 28));
+        // The supplied brand mark, shared with the phone's welcome screen and
+        // the window icon. Fall back to the drawn shop pictogram only if the
+        // JPEG plugin is unavailable, so a missing image never leaves an empty
+        // title bar.
+        const QPixmap logo(QStringLiteral(":/mahali/logos/app.jpg"));
+        if (logo.isNull()) {
+            m_brandIcon->setPixmap(appIcon(Icon::Shop, accent, 28).pixmap(28, 28));
+        } else {
+            m_brandIcon->setPixmap(
+                logo.scaled(30, 30, Qt::KeepAspectRatio, Qt::SmoothTransformation));
+        }
     }
     if (m_settingsBtn) {
         m_settingsBtn->setToolButtonStyle(Qt::ToolButtonIconOnly);

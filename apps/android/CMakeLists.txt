@@ -33,7 +33,7 @@ set_source_files_properties(qml/theme/Theme.qml
 
 qt_add_qml_module(mahali-android
     URI Mahali
-    VERSION 1.0
+    VERSION 1.2
     QML_FILES
         qml/main.qml
         qml/theme/Theme.qml
@@ -51,7 +51,10 @@ qt_add_qml_module(mahali-android
         qml/SupplierInvoicePage.qml
         qml/CameraDialog.qml
         qml/SettingsPage.qml
-        qml/PlaceholderPage.qml)
+        qml/WelcomePage.qml
+        qml/PlaceholderPage.qml
+    RESOURCES
+        qml/logo.jpg)
 
 # The app's own QML types are reached through relative directory imports
 # rather than importing the Mahali module itself. That keeps type lookup
@@ -70,7 +73,12 @@ qt_add_resources(mahali-android "theme_qmldir"
 # minify/shrink + optional keystore signing) and proguard-rules.pro. Qt's
 # androiddeployqt copies them over its generated Gradle project.
 set_target_properties(mahali-android PROPERTIES
-    QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android")
+    QT_ANDROID_PACKAGE_SOURCE_DIR "${CMAKE_CURRENT_SOURCE_DIR}/android"
+    # Android stores a monotonically increasing integer code (major*10000 +
+    # minor*100 + patch) and the human-facing version shown in the store/app
+    # info. Both follow the root project VERSION.
+    QT_ANDROID_VERSION_CODE 10205
+    QT_ANDROID_VERSION_NAME "1.2.5")
 
 
 # mahali-core / mahali-data are the same libraries the desktop build links, so

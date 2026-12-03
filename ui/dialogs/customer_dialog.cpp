@@ -611,7 +611,7 @@ bool showCustomerCardDialog(QWidget* parent, app::data::Database& db, const core
     auto* payTab = new QWidget;
     auto* payLayout = new QVBoxLayout(payTab);
     auto* settleButton =
-        new QPushButton(QCoreApplication::translate("CustomerDialog", "Nouveau remboursement"));
+        new QPushButton(QCoreApplication::translate("CustomerDialog", "Nouveau Paiement"));
     settleButton->setObjectName(QStringLiteral("primary"));
     auto* payTable = makeLedgerTable({QCoreApplication::translate("CustomerDialog", "Date"),
                                       QCoreApplication::translate("CustomerDialog", "Montant"),
@@ -627,13 +627,20 @@ bool showCustomerCardDialog(QWidget* parent, app::data::Database& db, const core
                                                                      "Solde après")});
     auto* historyTab = new QWidget;
     auto* historyLayout = new QVBoxLayout(historyTab);
+    // The merged ledger is the view an operator actually reads: one row per
+    // debt or payment with the running balance. Keep the payment action here
+    // too, so a debt can be settled without leaving the full history.
+    auto* historyPayButton =
+        new QPushButton(QCoreApplication::translate("CustomerDialog", "Nouveau Paiement"));
+    historyPayButton->setObjectName(QStringLiteral("primary"));
+    historyLayout->addWidget(historyPayButton);
     historyLayout->addWidget(historyTable, 1);
 
     auto* tabs = new QTabWidget;
     tabs->addTab(info, QCoreApplication::translate("CustomerDialog", "Informations"));
     tabs->addTab(salesTab, QCoreApplication::translate("CustomerDialog", "Ventes à crédit"));
     tabs->addTab(payTab, QCoreApplication::translate("CustomerDialog", "Remboursements"));
-    tabs->addTab(historyTab, QCoreApplication::translate("CustomerDialog", "Historique"));
+    tabs->addTab(historyTab, QCoreApplication::translate("CustomerDialog", "Grand livre"));
 
     QVBoxLayout* layout = new QVBoxLayout(&dialog);
     layout->addWidget(tabs, 1);
@@ -721,7 +728,7 @@ bool showCustomerCardDialog(QWidget* parent, app::data::Database& db, const core
             reload();
         }
     });
-    QObject::connect(settleButton, &QPushButton::clicked, &dialog, [&]() {
+    const auto recordPayment = [&]() {
         const auto balanceOptSettle = repo.balanceCentsFor(customer.id);
         if (!balanceOptSettle.has_value()) {
             QMessageBox::warning(&dialog, QCoreApplication::translate("CustomerDialog", "Erreur"), QStringLiteral("تعذّرت قراءة الرصيد"));
@@ -731,7 +738,9 @@ bool showCustomerCardDialog(QWidget* parent, app::data::Database& db, const core
             changed = true;
             reload();
         }
-    });
+    };
+    QObject::connect(settleButton, &QPushButton::clicked, &dialog, recordPayment);
+    QObject::connect(historyPayButton, &QPushButton::clicked, &dialog, recordPayment);
     QObject::connect(editButton, &QPushButton::clicked, &dialog, [&]() {
         const auto current = repo.findById(customer.id);
         if (!current) {
