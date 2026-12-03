@@ -60,8 +60,8 @@ Button {
             if (root.kind === "secondary" || root.kind === "ghost")
                 return Theme.primary
             if (root.kind === "tonal")
-                return Theme.onSecondaryContainer
-            return Theme.onPrimary
+                return Theme.secondaryContainerOn
+            return Theme.primaryOn
         }
         horizontalAlignment: Text.AlignHCenter
         verticalAlignment: Text.AlignVCenter

@@ -24,7 +24,7 @@ ApplicationWindow {
     Material.accent: Theme.primary
     Material.primary: Theme.primary
     Material.background: Theme.background
-    Material.foreground: Theme.onSurface
+    Material.foreground: Theme.surfaceOn
     color: Theme.background
 
     ColumnLayout {
@@ -158,14 +158,14 @@ ApplicationWindow {
                                 width: 20
                                 height: 20
                                 kind: modelData.glyph
-                                color: Theme.onSurfaceVariant
+                                color: Theme.surfaceVariantOn
                             }
                         }
 
                         Text {
                             Layout.fillWidth: true
                             text: modelData.label
-                            color: Theme.onSurface
+                            color: Theme.surfaceOn
                             font.pixelSize: Theme.fontBodyLarge
                             font.weight: Theme.weightMedium
                         }

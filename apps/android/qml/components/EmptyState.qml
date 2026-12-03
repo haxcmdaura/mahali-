@@ -48,7 +48,7 @@ ColumnLayout {
         horizontalAlignment: Text.AlignHCenter
         wrapMode: Text.WordWrap
         text: root.title
-        color: Theme.onSurface
+        color: Theme.surfaceOn
         font.pixelSize: Theme.fontTitleMedium
         font.weight: Theme.weightBold
     }

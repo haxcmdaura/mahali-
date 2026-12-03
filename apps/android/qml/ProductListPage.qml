@@ -74,7 +74,7 @@ Page {
                         width: 24
                         height: 24
                         kind: "camera"
-                        color: Theme.onSecondaryContainer
+                        color: Theme.secondaryContainerOn
                     }
                 }
 
@@ -210,7 +210,7 @@ Page {
                         Text {
                             anchors.centerIn: parent
                             text: (modelData.name || "?").substring(0, 1).toUpperCase()
-                            color: Theme.onPrimaryContainer
+                            color: Theme.primaryContainerOn
                             font.pixelSize: Theme.fontTitleMedium
                             font.weight: Theme.weightBold
                         }
@@ -227,7 +227,7 @@ Page {
                             Text {
                                 Layout.fillWidth: true
                                 text: modelData.name
-                                color: Theme.onSurface
+                                color: Theme.surfaceOn
                                 font.pixelSize: Theme.fontBodyLarge
                                 font.weight: Theme.weightBold
                                 elide: Text.ElideRight
@@ -244,7 +244,7 @@ Page {
                                     id: unsyncedLabel
                                     anchors.centerIn: parent
                                     text: qsTr("Non synchronisé")
-                                    color: Theme.onWarningContainer
+                                    color: Theme.warningContainerOn
                                     font.pixelSize: 9
                                     font.weight: Theme.weightBold
                                 }
@@ -298,7 +298,7 @@ Page {
                                 Text {
                                     anchors.centerIn: parent
                                     text: qsTr("Article rapide")
-                                    color: Theme.onSecondaryContainer
+                                    color: Theme.secondaryContainerOn
                                     font.pixelSize: 9
                                 }
                             }
@@ -314,7 +314,7 @@ Page {
                         Text {
                             anchors.centerIn: parent
                             text: "+"
-                            color: Theme.onPrimaryContainer
+                            color: Theme.primaryContainerOn
                             font.pixelSize: 22
                             font.weight: Theme.weightBold
                         }
@@ -340,13 +340,13 @@ Page {
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         text: "＋"
-                        color: Theme.onPrimary
+                        color: Theme.primaryOn
                         font.pixelSize: 20
                     }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         text: qsTr("Stock")
-                        color: Theme.onPrimary
+                        color: Theme.primaryOn
                         font.pixelSize: Theme.fontLabelSmall
                     }
                 }

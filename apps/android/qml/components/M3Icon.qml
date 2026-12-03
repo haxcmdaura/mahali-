@@ -8,7 +8,7 @@ Canvas {
     id: root
 
     property string kind: "cart"
-    property color color: Theme.onSurface
+    property color color: Theme.surfaceOn
     property real strokeWidth: 2
 
     width: 24

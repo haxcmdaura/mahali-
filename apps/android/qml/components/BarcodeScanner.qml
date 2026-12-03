@@ -202,7 +202,7 @@ Popup {
                 height: 20
                 kind: "flash"
                 color: camera.torchMode === Camera.TorchOn
-                       ? Theme.onPrimary : Theme.primary
+                       ? Theme.primaryOn : Theme.primary
             }
         }
 
@@ -223,7 +223,7 @@ Popup {
                 width: 20
                 height: 20
                 kind: "close"
-                color: Theme.onSurfaceVariant
+                color: Theme.surfaceVariantOn
             }
         }
     }

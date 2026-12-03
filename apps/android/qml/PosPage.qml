@@ -336,7 +336,7 @@ Page {
                     width: 24
                     height: 24
                     kind: "camera"
-                    color: Theme.onSecondaryContainer
+                    color: Theme.secondaryContainerOn
                 }
             }
         }
@@ -388,7 +388,7 @@ Page {
                                 Text {
                                     anchors.centerIn: parent
                                     text: (modelData.name || "?").substring(0, 1).toUpperCase()
-                                    color: Theme.onPrimaryContainer
+                                    color: Theme.primaryContainerOn
                                     font.pixelSize: Theme.fontTitleMedium
                                     font.weight: Theme.weightBold
                                 }
@@ -398,7 +398,7 @@ Page {
                                 Layout.fillWidth: true
                                 Layout.topMargin: 2
                                 text: modelData.name || ""
-                                color: Theme.onSurface
+                                color: Theme.surfaceOn
                                 font.pixelSize: Theme.fontBodyMedium
                                 font.weight: Theme.weightBold
                                 elide: Text.ElideRight
@@ -440,7 +440,7 @@ Page {
                             Text {
                                 anchors.centerIn: parent
                                 text: "+"
-                                color: Theme.onPrimary
+                                color: Theme.primaryOn
                                 font.pixelSize: 22
                                 font.weight: Theme.weightBold
                             }
@@ -494,14 +494,14 @@ Page {
                 Layout.preferredWidth: 22
                 Layout.preferredHeight: 22
                 kind: "cart"
-                color: Theme.onPrimary
+                color: Theme.primaryOn
             }
 
             Rectangle {
                 Layout.preferredWidth: 24
                 Layout.preferredHeight: 24
                 radius: 12
-                color: Theme.onPrimary
+                color: Theme.primaryOn
                 Text {
                     anchors.centerIn: parent
                     text: root.cartItemCount
@@ -513,7 +513,7 @@ Page {
 
             Text {
                 text: root.money(root.cartTotalCents)
-                color: Theme.onPrimary
+                color: Theme.primaryOn
                 font.pixelSize: Theme.fontTitleMedium
                 font.weight: Theme.weightBold
             }
@@ -563,7 +563,7 @@ Page {
                 Text {
                     Layout.fillWidth: true
                     text: qsTr("Panier")
-                    color: Theme.onSurface
+                    color: Theme.surfaceOn
                     font.pixelSize: Theme.fontTitleLarge
                     font.weight: Theme.weightBold
                 }
@@ -588,7 +588,7 @@ Page {
                         width: 20
                         height: 20
                         kind: "close"
-                        color: Theme.onSurfaceVariant
+                        color: Theme.surfaceVariantOn
                     }
                 }
             }
@@ -622,7 +622,7 @@ Page {
                             Text {
                                 Layout.fillWidth: true
                                 text: model.name
-                                color: Theme.onSurface
+                                color: Theme.surfaceOn
                                 font.pixelSize: Theme.fontBodyMedium
                                 font.weight: Theme.weightBold
                                 elide: Text.ElideRight
@@ -653,7 +653,7 @@ Page {
                             text: model.quantity
                             Layout.preferredWidth: 26
                             horizontalAlignment: Text.AlignHCenter
-                            color: Theme.onSurface
+                            color: Theme.surfaceOn
                             font.pixelSize: Theme.fontBodyMedium
                             font.weight: Theme.weightBold
                         }
@@ -674,7 +674,7 @@ Page {
                                   : root.money(model.unitPriceCents * model.quantity)
                             Layout.preferredWidth: 70
                             horizontalAlignment: Text.AlignRight
-                            color: Theme.onSurface
+                            color: Theme.surfaceOn
                             font.pixelSize: Theme.fontBodyMedium
                             font.weight: Theme.weightBold
                         }

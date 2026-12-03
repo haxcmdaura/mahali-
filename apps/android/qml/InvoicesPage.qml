@@ -232,7 +232,7 @@ Page {
                             width: 20
                             height: 20
                             kind: "receipt"
-                            color: Theme.onPrimaryContainer
+                            color: Theme.primaryContainerOn
                         }
                     }
 
@@ -245,7 +245,7 @@ Page {
                             text: modelData.receiptNumber && modelData.receiptNumber.length > 0
                                   ? modelData.receiptNumber
                                   : qsTr("Sans numéro")
-                            color: Theme.onSurface
+                            color: Theme.surfaceOn
                             font.pixelSize: Theme.fontBodyMedium
                             font.weight: Theme.weightBold
                             elide: Text.ElideRight

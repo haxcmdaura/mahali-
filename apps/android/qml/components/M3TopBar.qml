@@ -45,7 +45,7 @@ Rectangle {
             Text {
                 Layout.fillWidth: true
                 text: root.title
-                color: Theme.onSurface
+                color: Theme.surfaceOn
                 font.pixelSize: Theme.fontTitleSmall
                 font.weight: Theme.weightBold
                 elide: Text.ElideRight
@@ -119,10 +119,10 @@ Rectangle {
                         if (backend.serverUrl.length === 0)
                             return Theme.textMuted
                         if (backend.syncing)
-                            return Theme.onPrimaryContainer
+                            return Theme.primaryContainerOn
                         if (backend.pendingCount > 0)
-                            return Theme.onWarningContainer
-                        return Theme.onSuccessContainer
+                            return Theme.warningContainerOn
+                        return Theme.successContainerOn
                     }
                     font.pixelSize: Theme.fontLabelSmall
                     font.weight: Theme.weightMedium

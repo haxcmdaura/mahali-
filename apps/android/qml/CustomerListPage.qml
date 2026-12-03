@@ -152,7 +152,7 @@ Page {
                         Text {
                             anchors.centerIn: parent
                             text: (modelData.name || "?").substring(0, 1).toUpperCase()
-                            color: Theme.onSecondaryContainer
+                            color: Theme.secondaryContainerOn
                             font.pixelSize: Theme.fontTitleMedium
                             font.weight: Theme.weightBold
                         }
@@ -169,7 +169,7 @@ Page {
                             Text {
                                 Layout.fillWidth: true
                                 text: modelData.name
-                                color: Theme.onSurface
+                                color: Theme.surfaceOn
                                 font.pixelSize: Theme.fontBodyLarge
                                 font.weight: Theme.weightBold
                                 elide: Text.ElideRight
@@ -186,7 +186,7 @@ Page {
                                     id: unsyncedLabel
                                     anchors.centerIn: parent
                                     text: qsTr("Non synchronisé")
-                                    color: Theme.onWarningContainer
+                                    color: Theme.warningContainerOn
                                     font.pixelSize: 9
                                     font.weight: Theme.weightBold
                                 }
@@ -219,8 +219,8 @@ Page {
                                     anchors.centerIn: parent
                                     text: qsTr("Solde %1").arg(root.money(modelData.balanceCents))
                                     color: Number(modelData.balanceCents || 0) > 0
-                                           ? Theme.onErrorContainer
-                                           : Theme.onSuccessContainer
+                                           ? Theme.errorContainerOn
+                                           : Theme.successContainerOn
                                     font.pixelSize: Theme.fontLabelSmall
                                     font.weight: Theme.weightBold
                                 }
@@ -251,12 +251,12 @@ Page {
                         Layout.preferredWidth: 20
                         Layout.preferredHeight: 20
                         kind: "edit"
-                        color: Theme.onPrimary
+                        color: Theme.primaryOn
                     }
                     Text {
                         Layout.alignment: Qt.AlignHCenter
                         text: qsTr("Modifier")
-                        color: Theme.onPrimary
+                        color: Theme.primaryOn
                         font.pixelSize: Theme.fontLabelSmall
                     }
                 }

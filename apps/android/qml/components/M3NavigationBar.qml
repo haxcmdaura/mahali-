@@ -72,8 +72,8 @@ Rectangle {
                             height: 22
                             kind: modelData.icon
                             color: destination.active
-                                   ? Theme.onPrimaryContainer
-                                   : Theme.onSurfaceVariant
+                                   ? Theme.primaryContainerOn
+                                   : Theme.surfaceVariantOn
                         }
                     }
 

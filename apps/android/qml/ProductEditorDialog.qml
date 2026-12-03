@@ -238,7 +238,7 @@ Dialog {
                             width: 22
                             height: 22
                             kind: "camera"
-                            color: Theme.onSecondaryContainer
+                            color: Theme.secondaryContainerOn
                         }
                     }
                 }

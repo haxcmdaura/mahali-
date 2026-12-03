@@ -22,9 +22,9 @@ TextField {
     bottomPadding: Theme.spacingSmall
     Material.containerStyle: Material.Outlined
     Material.accent: Theme.primary
-    Material.foreground: Theme.onSurface
+    Material.foreground: Theme.surfaceOn
     Material.elevation: 0
-    color: Theme.onSurface
+    color: Theme.surfaceOn
     selectionColor: Theme.primaryContainer
-    selectedTextColor: Theme.onPrimaryContainer
+    selectedTextColor: Theme.primaryContainerOn
 }
