@@ -12,6 +12,7 @@
 [![SQLite](https://img.shields.io/badge/SQLite-3-003B57?style=flat-square&logo=sqlite&logoColor=white)](https://sqlite.org/)
 [![Platforms](https://img.shields.io/badge/platforms-Linux%20%7C%20Windows%20%7C%20Android-7c3aed?style=flat-square)]()
 [![Sync](https://img.shields.io/badge/sync-HMAC--SHA256-0f766e?style=flat-square)]()
+[![License](https://img.shields.io/badge/license-Proprietary-b91c1c?style=flat-square)](LICENSE)
 
 **Arabic · Français · English** — full RTL support, light & dark themes, and an interface designed for busy shop counters.
 
@@ -431,17 +432,41 @@ Mahali records the purchase locally, increases stock, stores the purchase line a
 - **Database schema:** migration-managed and backward compatible
 - **Tests:** full suite green (`20/20` CTest targets)
 - **UI:** Material 3 phone interface, desktop light/dark themes, Arabic RTL / French / English
+- **License:** Proprietary — see [`LICENSE`](LICENSE)
 
-### Distribution
+### Licensing & Distribution
 
-Mahali is prepared for free distribution through **GitHub Releases** and is structurally suitable for **F-Droid-style** repositories:
+Mahali uses a **proprietary licensing model**. The Software is not open source.
+All rights are reserved by the Licensor.
 
-- no proprietary cloud service is required,
-- the Android app has no Google Play Services dependency,
-- all sync works on the local shop network,
-- source builds are reproducible with Qt 6.5.3 and CMake.
+#### Android APK — free for testing and retail use
 
-Before publishing binaries publicly, add a `LICENSE` file with the license you choose for Mahali itself (for example MIT, Apache-2.0 or GPL-3.0). Third-party components retain their own licenses: **Qt** (LGPLv3/GPLv3/commercial) and **zxing-cpp** (Apache-2.0).
+- The Android APK is provided **free of charge** for testing and commercial
+  retail use.
+- You may install and use the APK on your own Android devices.
+- You may **not** reverse engineer, decompile, disassemble, modify, or create
+  derivative works of the APK or its source code.
+- You may **not** redistribute, publish, sublicense, sell, rent, or otherwise
+  make the APK or its source code available as a product or competing service
+  without prior written permission.
+
+#### Desktop Application — commercial license required
+
+- The Desktop Application is a **premium, commercial product**.
+- A valid paid license is required to use it legally.
+- Redistribution, reverse engineering, modification, sublicensing, or creating
+  derivative works from the Desktop Application, its binaries, or its source
+  code is strictly prohibited.
+- Desktop source code and binaries are closed-source and confidential.
+
+#### Third-party components
+
+The Software includes third-party components such as **Qt** and **zxing-cpp**,
+which remain subject to their own licenses and copyright notices. Nothing in the
+Mahali EULA overrides those terms.
+
+For licensing, commercial, or distribution inquiries, contact the Licensor
+through the official Mahali distribution or support channel.
 
 ---
 

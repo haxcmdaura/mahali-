@@ -1,0 +1,213 @@
+MAHALI PROPRIETARY END-USER LICENSE AGREEMENT (EULA)
+
+Copyright (c) 2026 Mahali. All Rights Reserved.
+
+PLEASE READ THIS END-USER LICENSE AGREEMENT ("EULA") CAREFULLY BEFORE
+INSTALLING, COPYING, OR USING THE MAHALI SOFTWARE. BY INSTALLING OR USING THE
+SOFTWARE, YOU AGREE TO BE BOUND BY THIS EULA. IF YOU DO NOT AGREE, DO NOT
+INSTALL OR USE THE SOFTWARE.
+
+1. DEFINITIONS
+
+1.1 "Licensor" means Mahali, the owner and licensor of the Software.
+
+1.2 "Software" means the Mahali desktop application, the Mahali Android
+application, and any associated installers, binaries, documentation, updates,
+and materials made available by the Licensor, excluding third-party components
+identified in Section 8.
+
+1.3 "Desktop Application" means the Mahali application distributed for
+installation and use on personal computers, including its installers, binaries,
+source code, and documentation.
+
+1.4 "Android Application" or "APK" means the Mahali application distributed for
+installation and use on Android devices.
+
+1.5 "Licensee" or "You" means the individual or legal entity installing or using
+the Software.
+
+2. ANDROID APPLICATION LICENSE
+
+2.1 Subject to this EULA, the Licensor grants You a limited, non-exclusive,
+non-transferable, revocable, royalty-free license to install and use the Android
+Application for testing and commercial retail purposes.
+
+2.2 The Android Application is provided free of charge for testing and retail
+use. No fee is required to use the APK under this EULA.
+
+2.3 You may not:
+
+    (a) reverse engineer, decompile, disassemble, or otherwise attempt to derive
+        the source code of the APK, except to the extent such restriction is
+        prohibited by applicable law;
+
+    (b) modify, adapt, translate, or create derivative works of the APK or its
+        source code;
+
+    (c) redistribute, publish, sublicense, sell, rent, lease, lend, or otherwise
+        make the APK or its source code available as a product, competing
+        service, or standalone distribution without the Licensor's prior written
+        permission;
+
+    (d) remove, alter, or obscure any copyright, trademark, or proprietary
+        notice contained in the APK; or
+
+    (e) use the APK in violation of applicable law.
+
+3. DESKTOP APPLICATION LICENSE
+
+3.1 The Desktop Application is commercial, premium software. No license to use
+the Desktop Application is granted by this EULA alone. You must purchase a valid
+license from the Licensor or an authorized reseller before installing or using
+the Desktop Application.
+
+3.2 Subject to payment of the applicable fees and compliance with this EULA, the
+Licensor grants You a limited, non-exclusive, non-transferable, revocable license
+to install and use the Desktop Application for Your internal business purposes,
+on the number of computers or installations specified in Your purchase terms.
+
+3.3 You may not:
+
+    (a) use the Desktop Application without a valid paid license;
+
+    (b) copy, distribute, publish, sublicense, sell, rent, lease, lend, or
+        otherwise make the Desktop Application or its source code available to
+        any third party;
+
+    (c) reverse engineer, decompile, disassemble, or otherwise attempt to derive
+        the source code of the Desktop Application, except to the extent such
+        restriction is prohibited by applicable law;
+
+    (d) modify, adapt, translate, or create derivative works of the Desktop
+        Application or its source code;
+
+    (e) remove, alter, or obscure any copyright, trademark, or proprietary
+        notice contained in the Desktop Application; or
+
+    (f) use the Desktop Application to develop a competing product or service.
+
+4. SOURCE CODE
+
+4.1 The source code of the Software is proprietary and confidential. This EULA
+does not grant You any right to access, use, copy, modify, distribute, or create
+derivative works from the source code, except as expressly permitted in writing
+by the Licensor.
+
+4.2 Any source code made available to You under a separate written agreement
+remains subject to that agreement and to the restrictions in this EULA.
+
+5. OWNERSHIP
+
+5.1 The Software is licensed, not sold. The Licensor and its licensors retain all
+right, title, and interest in and to the Software, including all intellectual
+property rights, copyrights, trademarks, trade secrets, and other proprietary
+rights.
+
+5.2 All rights not expressly granted in this EULA are reserved by the Licensor.
+
+6. UPDATES, SUPPORT, AND AVAILABILITY
+
+6.1 The Licensor may provide updates, patches, or new versions at its sole
+discretion. Unless a separate written agreement states otherwise, updates are
+provided under this EULA.
+
+6.2 The Licensor is not obligated to provide support, maintenance, or continued
+availability of any version of the Software unless separately agreed in writing.
+
+7. DATA, BACKUPS, AND PRIVACY
+
+7.1 The Software stores business data locally on the devices on which it is
+installed, including SQLite databases and backups.
+
+7.2 You are responsible for maintaining appropriate backups and for protecting
+access to Your devices, databases, sync keys, and backups.
+
+7.3 The Licensor does not operate a proprietary cloud service for the Software.
+Data synchronization occurs over the network configured by You.
+
+8. THIRD-PARTY COMPONENTS
+
+8.1 The Software includes or links against third-party components, including Qt
+and zxing-cpp. Those components remain subject to their own licenses and
+copyright notices.
+
+8.2 Nothing in this EULA limits, supersedes, or replaces the terms of any
+applicable third-party license. You are responsible for complying with those
+licenses to the extent they apply to Your distribution or use of the Software.
+
+9. TERMINATION
+
+9.1 This EULA is effective until terminated.
+
+9.2 The Licensor may terminate this EULA immediately if You breach any material
+term. On termination, You must stop using the Software and delete or destroy all
+copies of the Software in Your possession or control, except copies that must be
+retained under applicable law or valid backup obligations.
+
+9.3 Sections concerning ownership, restrictions, disclaimers, limitation of
+liability, and governing law survive termination.
+
+10. DISCLAIMER OF WARRANTIES
+
+10.1 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE SOFTWARE IS PROVIDED
+"AS IS" AND "AS AVAILABLE", WITHOUT WARRANTY OF ANY KIND, EXPRESS OR IMPLIED,
+INCLUDING BUT NOT LIMITED TO WARRANTIES OF MERCHANTABILITY, FITNESS FOR A
+PARTICULAR PURPOSE, TITLE, NON-INFRINGEMENT, ACCURACY, OR UNINTERRUPTED
+OPERATION.
+
+10.2 THE LICENSOR DOES NOT WARRANT THAT THE SOFTWARE WILL BE ERROR-FREE, SECURE,
+OR FREE FROM DATA LOSS. YOU ARE SOLELY RESPONSIBLE FOR VERIFYING THE SOFTWARE'S
+SUITABILITY FOR YOUR BUSINESS AND FOR MAINTAINING BACKUPS.
+
+11. LIMITATION OF LIABILITY
+
+11.1 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR SHALL NOT BE
+LIABLE FOR ANY INDIRECT, INCIDENTAL, SPECIAL, CONSEQUENTIAL, EXEMPLARY, OR
+PUNITIVE DAMAGES, OR FOR LOSS OF PROFITS, REVENUE, BUSINESS, DATA, OR GOODWILL,
+ARISING OUT OF OR RELATED TO THE SOFTWARE OR THIS EULA, EVEN IF THE LICENSOR HAS
+BEEN ADVISED OF THE POSSIBILITY OF SUCH DAMAGES.
+
+11.2 TO THE MAXIMUM EXTENT PERMITTED BY APPLICABLE LAW, THE LICENSOR'S TOTAL
+AGGREGATE LIABILITY UNDER THIS EULA SHALL NOT EXCEED THE AMOUNT ACTUALLY PAID BY
+YOU TO THE LICENSOR FOR THE LICENSE GIVING RISE TO THE CLAIM.
+
+11.3 SOME JURISDICTIONS DO NOT ALLOW THE EXCLUSION OR LIMITATION OF CERTAIN
+WARRANTIES OR LIABILITIES. IN THOSE JURISDICTIONS, THE ABOVE LIMITATIONS APPLY
+ONLY TO THE EXTENT PERMITTED BY LAW.
+
+12. COMPLIANCE AND EXPORT
+
+12.1 You agree to use the Software in compliance with all applicable laws,
+regulations, and sanctions.
+
+12.2 You may not use or export the Software in violation of applicable export
+control or trade laws.
+
+13. GOVERNING LAW
+
+13.1 This EULA is governed by the laws applicable at the Licensor's principal
+place of business, without regard to conflict-of-law rules, unless a mandatory
+local consumer law requires otherwise.
+
+14. GENERAL
+
+14.1 This EULA is the entire agreement between You and the Licensor regarding the
+Software and supersedes any prior or contemporaneous understandings on the same
+subject.
+
+14.2 If any provision is held unenforceable, the remaining provisions remain in
+full force and effect.
+
+14.3 Failure by the Licensor to enforce any provision is not a waiver of that
+provision or any other provision.
+
+14.4 You may not assign this EULA without the Licensor's prior written consent.
+The Licensor may assign this EULA in connection with a merger, acquisition, or
+sale of all or substantially all of its assets.
+
+15. CONTACT
+
+For licensing, commercial, or legal inquiries, contact the Licensor through the
+official Mahali distribution or support channel.
+
+ALL RIGHTS RESERVED.
