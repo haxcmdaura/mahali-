@@ -2,18 +2,25 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "components"
+import "theme"
 
 Page {
     id: root
 
+    background: Rectangle { color: Theme.background }
+
     header: ToolBar {
+        background: Rectangle { color: Theme.surface }
+
         Label {
             anchors.fill: parent
-            anchors.leftMargin: 16
+            anchors.leftMargin: Theme.spacingMedium
             verticalAlignment: Text.AlignVCenter
             text: root.title
             font.bold: true
-            font.pixelSize: 20
+            font.pixelSize: Theme.fontTitle
+            color: Theme.text
             elide: Text.ElideRight
         }
     }

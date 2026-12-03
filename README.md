@@ -125,3 +125,134 @@ ctest --test-dir build --output-on-failure   # 16 اختبار
 ```bash
 QT_QPA_PLATFORM=offscreen ./build/tests/tst_ui
 ```
+
+## بناء نسخة إنتاجية (Production release)
+
+### سطح المكتب — Linux (DEB / TGZ)
+
+يتولّى CPack إنشاء حزمة Debian عادية تعتمد على حزم Qt في التوزيع، مع
+`libqt6sql6-sqlite` و`qt6-qpa-plugins` كاعتماديات تشغيل صريحة:
+
+```bash
+cmake -S . -B build-release -DCMAKE_BUILD_TYPE=Release -DCMAKE_INSTALL_PREFIX=/usr
+cmake --build build-release --parallel "$(nproc)"
+cd build-release
+cpack -G DEB                 # mahali_1.0.4_amd64.deb
+cpack -G TGZ                 # أرشيف محمول بدون مدير حزم
+```
+
+ثم:
+
+```bash
+sudo apt install ./mahali_1.0.4_amd64.deb
+mahali-desktop
+```
+
+تثبيت يدوي إلى مسار مخصص:
+
+```bash
+cmake --install build-release --prefix /opt/mahali
+```
+
+### سطح المكتب — Linux (AppImage محمول)
+
+الـ AppImage يجمع Qt والمكوّنات الإضافية داخل ملف واحد، ولا يحتاج Qt على
+الجهاز الهدف. يحتاج `linuxdeploy` و`linuxdeploy-plugin-qt` (روابط التحميل
+مذكورة في السكربت):
+
+```bash
+./packaging/linux/build-appimage.sh
+# إذا كان Qt خارج المسار الافتراضي:
+QMAKE="$HOME/Qt/6.7.2/gcc_64/bin/qmake" ./packaging/linux/build-appimage.sh
+```
+
+### سطح المكتب — Windows (NSIS EXE)
+
+على Windows مع Qt 6 وNSIS:
+
+```powershell
+powershell -ExecutionPolicy Bypass -File packaging\windows\build-installer.ps1 `
+    -QtDir C:\Qt\6.7.2\mingw_64
+```
+
+أو يدويًا:
+
+```powershell
+cmake -S . -B build-release -G Ninja -DCMAKE_BUILD_TYPE=Release `
+    -DCMAKE_PREFIX_PATH=C:\Qt\6.7.2\mingw_64
+cmake --build build-release
+cd build-release
+cpack -G NSIS -C Release     # mahali-1.0.4-win64.exe
+```
+
+قاعدة `install(CODE)` في `apps/desktop/CMakeLists.txt` تشغّل `windeployqt`
+على الشجرة المجمّعة، لذلك تتضمّن الحزمة Qt DLLs والمكوّنات الإضافية. لا حاجة
+لتشغيلها يدويًا، لكن يمكن التحقق من مسارها عبر
+`-DMAHALI_WINDEPLOYQT=C:\Qt\...\bin\windeployqt.exe`.
+
+### الهاتف — Android Release APK
+
+المتطلبات: Qt for Android (arm64)، Android SDK، NDK، JDK 17. المثال أدناه
+يفترض Qt 6.5.3 وNDK 25.1.8937393 وplatform 33.
+
+1) إنشاء مفتاح التوقيع مرة واحدة:
+
+```bash
+keytool -genkeypair -v \
+    -keystore "$HOME/mahali-release.jks" \
+    -alias mahali -keyalg RSA -keysize 2048 -validity 10000
+```
+
+2) إعداد بيانات التوقيع في متغيّرات البيئة (لا تُرفع إلى Git):
+
+```bash
+cp packaging/android/signing.env.example packaging/android/signing.env
+# حرّر المسار وكلمات المرور ثم:
+source packaging/android/signing.env
+```
+
+3) بناء APK بإصدار Release موقّع، مع R8 و`shrinkResources`:
+
+```bash
+export QT_HOST_PATH="$HOME/Qt/6.5.3/gcc_64"
+export ANDROID_SDK_ROOT="$HOME/Android/Sdk"
+export ANDROID_NDK_ROOT="$HOME/Android/Sdk/ndk/25.1.8937393"
+"$HOME/Qt/6.5.3/android_arm64_v8a/bin/qt-cmake" \
+    -S . -B build-android-release \
+    -DCMAKE_BUILD_TYPE=Release \
+    -DQT_ANDROID_SIGN_APK=ON \
+    -DANDROID_SDK_ROOT="$ANDROID_SDK_ROOT" \
+    -DANDROID_NDK_ROOT="$ANDROID_NDK_ROOT" \
+    -DANDROID_ABI=arm64-v8a \
+    -DANDROID_PLATFORM=android-33
+cmake --build build-android-release --target apk --parallel
+```
+
+الناتج:
+
+```text
+build-android-release/apps/android/android-build/mahali-android.apk
+```
+
+`CMAKE_BUILD_TYPE=Release` يمرّر `--release` إلى `androiddeployqt`، و
+`apps/android/android/build.gradle` يفعّل `minifyEnabled` و
+`shrinkResources` مع قواعد `proguard-rules.pro`.
+
+بديل: بناء APK غير موقّع ثم توقيعه بـ`apksigner`:
+
+```bash
+# بدون -DQT_ANDROID_SIGN_APK=ON
+"$ANDROID_SDK_ROOT/build-tools/33.0.2/apksigner" sign \
+    --ks "$HOME/mahali-release.jks" --ks-key-alias mahali \
+    --out mahali-release.apk \
+    build-android-release/apps/android/android-build/mahali-android.apk
+```
+
+### ملاحظات الإصدار
+
+- رقم الإصدار مصدره `project(mahali VERSION ...)` في `CMakeLists.txt`؛
+  غيّره قبل كل إصدار.
+- حزمة DEB تعتمد على Qt المثبّت في التوزيع، بينما AppImage وNSIS يحملان
+  اعتماديات Qt معهما.
+- سطح المكتب لا يستخدم QML؛ وحدات QtQuick/Multimedia تُضمّن تلقائيًا في
+  APK عبر `androiddeployqt`.

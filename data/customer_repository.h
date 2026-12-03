@@ -15,6 +15,7 @@ public:
     explicit CustomerRepository(Database& db);
 
     std::optional<core::Customer> findById(int id) const;
+    std::optional<core::Customer> findByPhone(const QString& phone) const;
     std::vector<core::Customer> findByName(const QString& name) const;
     std::vector<core::Customer> findAll() const;
     // Only the customers still being served. What the page lists by default: an
@@ -22,6 +23,15 @@ public:
     QVector<core::Customer> listActive() const;
 
     int save(const core::Customer& customer);
+    // Explicit-id insert for a row pulled from the PC. The normal save() path
+    // lets SQLite mint an id; a pulled row must keep the PC's id.
+    int insertWithId(const core::Customer& customer, int id);
+    // A customer created on the phone. Negative ids are staged rows; the next
+    // customer push asks the PC for a real id and remaps every reference.
+    int insertWithNegativeId(const core::Customer& customer);
+    // Moves a staged customer onto the PC's id, repointing its ledger, payments
+    // and attached sales in the same transaction.
+    bool remapId(int oldId, int newId);
     bool setActive(int id, bool active);
 
     // Deletes the customer and the ledger that belongs to them. The lines go

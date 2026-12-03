@@ -99,7 +99,8 @@ SyncBatchResult SyncProcessor::process(const QByteArray& body, const QByteArray&
 {
     SyncBatchResult result;
 
-    result.hmacValid = (signature == SyncProtocol::hmacSha256(body, key));
+    result.hmacValid =
+        SyncProtocol::constantTimeEquals(signature, SyncProtocol::hmacSha256(body, key));
     if (!result.hmacValid) {
         result.error = QStringLiteral("invalid HMAC signature");
         return result;
@@ -119,10 +120,17 @@ SyncBatchResult SyncProcessor::process(const QByteArray& body, const QByteArray&
         return result;
     }
 
+    applyBatch(ops, result);
+    return result;
+}
+
+void SyncProcessor::applyBatch(const QJsonArray& ops,
+                               SyncBatchResult& result)
+{
     for (const QJsonValue& value : ops) {
         if (!value.isObject()) {
             result.error = QStringLiteral("operation is not a JSON object");
-            return result;
+            return;
         }
         const QJsonObject op = value.toObject();
 
@@ -211,104 +219,6 @@ SyncBatchResult SyncProcessor::process(const QByteArray& body, const QByteArray&
             result.applied.append(applied);
         }
     }
-    return result;
-}
-
-SyncBatchResult SyncProcessor::processJson(const QJsonArray& ops)
-{
-    SyncBatchResult result;
-    result.hmacValid = true;
-    result.batchValid = SyncProtocol::batchSizeValid(ops.size());
-    if (!result.batchValid) {
-        result.error = ops.isEmpty() ? QStringLiteral("empty batch")
-                                     : QStringLiteral("batch exceeds 50 operations");
-        return result;
-    }
-
-    for (const QJsonValue& value : ops) {
-        if (!value.isObject()) {
-            result.errors.append({ 0, SyncErrorClass::Permanent,
-                                   QStringLiteral("operation is not a JSON object") });
-            continue;
-        }
-        const QJsonObject op = value.toObject();
-
-        const QString identityError = validateOpIdentity(op);
-        if (!identityError.isEmpty()) {
-            result.errors.append({ op.value(QStringLiteral("opId")).toInt(),
-                                   SyncErrorClass::Permanent, identityError });
-            continue;
-        }
-
-        const QString opDeviceId = op.value(QStringLiteral("deviceId")).toString();
-        const int opId = op.value(QStringLiteral("opId")).toInt();
-        if (const auto existing = m_appliedOps.findByDeviceOp(opDeviceId, opId)) {
-            SyncAppliedOp replayed;
-            replayed.opId = opId;
-            replayed.type = opTypeString(static_cast<app::core::SyncOpType>(existing->opType));
-            replayed.entityId = existing->entityId;
-            replayed.totalCents = existing->totalCents;
-            replayed.cogsCents = existing->cogsCents;
-            replayed.alreadyApplied = true;
-            result.applied.append(replayed);
-            continue;
-        }
-
-        QString error;
-        SyncAppliedOp applied;
-        const int type = op.value(QStringLiteral("type")).toInt();
-
-        app::data::CashSessionRepository sessions(m_db);
-        const auto open = sessions.findOpen();
-
-        switch (type) {
-        case static_cast<int>(app::core::SyncOpType::Sale): {
-            int sessionId = 0;
-            bool autoOpened = false;
-            if (open.has_value()) {
-                sessionId = open->id;
-            } else {
-                sessionId = sessions.openAuto(
-                    QDateTime::currentDateTime().toString(Qt::ISODateWithMs));
-                if (sessionId <= 0) {
-                    result.errors.append({ opId, SyncErrorClass::Retry,
-                                           QStringLiteral("failed to auto-open cash session: %1")
-                                               .arg(m_db.lastError()) });
-                    continue;
-                }
-                autoOpened = true;
-            }
-            applied = applySale(op, sessionId, &error);
-            if (autoOpened && !error.isEmpty()) {
-                discardEmptyAutoSession(m_db, sessionId);
-            }
-            break;
-        }
-        case static_cast<int>(app::core::SyncOpType::CustomerDebt): {
-            applied = applyDebt(op, &error);
-            break;
-        }
-        case static_cast<int>(app::core::SyncOpType::CustomerPayment): {
-            if (!open.has_value()) {
-                result.errors.append({ opId, SyncErrorClass::Retry,
-                                       QStringLiteral("no open cash session on the PC; open one in the desktop app and retry") });
-                continue;
-            }
-            applied = applyPayment(op, open->id, &error);
-            break;
-        }
-        default:
-            error = QStringLiteral("unknown operation type %1").arg(type);
-            break;
-        }
-        if (!error.isEmpty()) {
-            result.errors.append({ applied.opId == 0 ? opId : applied.opId,
-                                   SyncErrorClass::Permanent, error });
-        } else {
-            result.applied.append(applied);
-        }
-    }
-    return result;
 }
 
 SyncAppliedOp SyncProcessor::applySale(const QJsonObject& json, int cashSessionId, QString* error)

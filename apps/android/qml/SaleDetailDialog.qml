@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "components"
+import "theme"
 
 // The header of a sale is always available (it came from the PC's sales table),
 // but its lines live in sale_items, which this phone may not have for a sale
@@ -45,6 +47,10 @@ Dialog {
     closePolicy: Popup.CloseOnEscape
     title: qsTr("تفاصيل البيع")
     standardButtons: Dialog.Close
+    background: Rectangle {
+        color: Theme.surface
+        radius: Theme.radiusLarge
+    }
 
     onOpened: reload()
 
@@ -58,14 +64,15 @@ Dialog {
                   ? root.saleData.receiptNumber
                   : qsTr("بدون رقم")
             font.bold: true
-            font.pixelSize: 18
+            font.pixelSize: Theme.fontSubtitle
+            color: Theme.text
             elide: Text.ElideRight
         }
 
         Label {
             Layout.fillWidth: true
             text: root.displayDate(root.saleData.createdAt)
-            opacity: 0.7
+            color: Theme.textMuted
         }
 
         RowLayout {
@@ -73,7 +80,7 @@ Dialog {
 
             Label {
                 text: qsTr("الإجمالي")
-                opacity: 0.7
+                color: Theme.textMuted
             }
 
             Item {
@@ -83,15 +90,15 @@ Dialog {
             Label {
                 text: root.money(root.saleData.totalCents)
                 font.bold: true
-                font.pixelSize: 20
-                color: Material.accent
+                font.pixelSize: Theme.fontTitle
+                color: Theme.primary
             }
         }
 
         Rectangle {
             Layout.fillWidth: true
             height: 1
-            color: "#e0e0e0"
+            color: Theme.divider
         }
 
         Item {
@@ -121,13 +128,14 @@ Dialog {
                                 Layout.fillWidth: true
                                 text: modelData.name
                                 font.bold: true
+                                color: Theme.text
                                 elide: Text.ElideRight
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                font.pixelSize: 12
-                                opacity: 0.7
+                                font.pixelSize: Theme.fontCaption
+                                color: Theme.textMuted
                                 text: modelData.unitKind === "weight"
                                       ? modelData.quantity + qsTr(" غ")
                                       : modelData.quantity + " × " + root.money(modelData.unitPriceCents)
@@ -137,6 +145,7 @@ Dialog {
                         Label {
                             text: root.money(modelData.lineTotalCents)
                             font.bold: true
+                            color: Theme.text
                         }
                     }
 
@@ -145,7 +154,7 @@ Dialog {
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         height: 1
-                        color: "#ececec"
+                        color: Theme.divider
                     }
                 }
             }
@@ -156,7 +165,7 @@ Dialog {
             wrapMode: Text.WordWrap
             visible: root.itemRows.length === 0
             text: qsTr("تفاصيل الأسطر غير متاحة لهذا البيع (من جهاز آخر)")
-            color: "#b45309"
+            color: Theme.warning
         }
     }
 }

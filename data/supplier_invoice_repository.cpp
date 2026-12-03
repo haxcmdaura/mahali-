@@ -11,7 +11,8 @@ namespace app::data {
 
 namespace {
 
-const char* kColumns = "id, uuid, local_path, status, created_at";
+const char* kColumns =
+    "id, uuid, local_path, status, created_at, parsed_data, purchase_id";
 
 SupplierInvoice invoiceFromQuery(const QSqlQuery& query)
 {
@@ -21,6 +22,8 @@ SupplierInvoice invoiceFromQuery(const QSqlQuery& query)
     invoice.localPath = query.value(2).toString();
     invoice.status = query.value(3).toString();
     invoice.createdAt = query.value(4).toString();
+    invoice.parsedData = query.value(5).toString();
+    invoice.purchaseId = query.value(6).toInt();
     return invoice;
 }
 
@@ -75,8 +78,9 @@ int SupplierInvoiceRepository::insert(const SupplierInvoice& invoice)
 {
     QSqlQuery query(m_db.handle());
     query.prepare(QStringLiteral(
-        "INSERT INTO supplier_invoices (uuid, local_path, status, created_at) "
-        "VALUES (?, ?, ?, ?)"));
+        "INSERT INTO supplier_invoices "
+        "(uuid, local_path, status, created_at, parsed_data, purchase_id) "
+        "VALUES (?, ?, ?, ?, ?, ?)"));
     query.addBindValue(textOrEmpty(invoice.uuid));
     query.addBindValue(textOrEmpty(invoice.localPath));
     query.addBindValue(invoice.status.trimmed().isEmpty() ? QStringLiteral("pending")
@@ -84,6 +88,8 @@ int SupplierInvoiceRepository::insert(const SupplierInvoice& invoice)
     query.addBindValue(invoice.createdAt.trimmed().isEmpty()
                            ? QDateTime::currentDateTimeUtc().toString(Qt::ISODateWithMs)
                            : invoice.createdAt);
+    query.addBindValue(textOrEmpty(invoice.parsedData));
+    query.addBindValue(invoice.purchaseId > 0 ? invoice.purchaseId : QVariant());
     if (!query.exec()) {
         m_db.recordError(query.lastError(),
                          QStringLiteral("SupplierInvoiceRepository::insert"));
@@ -102,6 +108,40 @@ bool SupplierInvoiceRepository::updateStatus(const QString& uuid, const QString&
     if (!query.exec()) {
         m_db.recordError(query.lastError(),
                          QStringLiteral("SupplierInvoiceRepository::updateStatus"));
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+bool SupplierInvoiceRepository::updateParsedData(const QString& uuid,
+                                                 const QString& parsedData,
+                                                 const QString& status)
+{
+    QSqlQuery query(m_db.handle());
+    query.prepare(QStringLiteral(
+        "UPDATE supplier_invoices SET parsed_data = ?, status = ? WHERE uuid = ?"));
+    query.addBindValue(textOrEmpty(parsedData));
+    query.addBindValue(status.trimmed().isEmpty() ? QStringLiteral("imported") : status);
+    query.addBindValue(uuid);
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(),
+                         QStringLiteral("SupplierInvoiceRepository::updateParsedData"));
+        return false;
+    }
+    return query.numRowsAffected() > 0;
+}
+
+bool SupplierInvoiceRepository::markConvertedToPurchase(const QString& uuid, int purchaseId)
+{
+    QSqlQuery query(m_db.handle());
+    query.prepare(QStringLiteral(
+        "UPDATE supplier_invoices "
+        "SET status = 'converted_to_purchase', purchase_id = ? WHERE uuid = ?"));
+    query.addBindValue(purchaseId);
+    query.addBindValue(uuid);
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(),
+                         QStringLiteral("SupplierInvoiceRepository::markConvertedToPurchase"));
         return false;
     }
     return query.numRowsAffected() > 0;

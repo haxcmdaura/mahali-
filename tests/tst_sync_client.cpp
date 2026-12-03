@@ -24,7 +24,7 @@ private slots:
     void outboxEnqueueAndFind();
     void outboxMarkStates();
     void sendBatchAppliesToServer();
-    void sendBatchWrongKeyPermanent();
+    void sendBatchWrongKeyCannotTrustReply();
     void sendBatchEmptyIsPermanent();
     void sendBatchOversizedIsPermanent();
     void sendToDeadServerIsNetwork();
@@ -211,7 +211,7 @@ void SyncClientTest::sendBatchAppliesToServer()
     QCOMPARE(cash.sumBySessionId(m_openSessionId), 9000);
 }
 
-void SyncClientTest::sendBatchWrongKeyPermanent()
+void SyncClientTest::sendBatchWrongKeyCannotTrustReply()
 {
     data::Database db(m_dbPath);
     network::SyncServer server(db, m_key);
@@ -228,8 +228,13 @@ void SyncClientTest::sendBatchWrongKeyPermanent()
     const network::SyncSendResult result_ =
         network::SyncClient::sendBatch(endpoint, QByteArrayLiteral("wrong-key"),
                                        QVector<app::core::SyncOperation>{ sale });
+    // The server answers 403, but that reply is signed with the server's key.
+    // A client holding the wrong key cannot verify it, so the safe verdict is
+    // "retry later", never "discard the queued sale".
     QVERIFY(result_.delivered);
-    QCOMPARE(result_.errorClass, network::SyncErrorClass::Permanent);
+    QCOMPARE(result_.errorClass, network::SyncErrorClass::Network);
+    QVERIFY2(result_.message.contains(QStringLiteral("invalid server response signature")),
+             qPrintable(result_.message));
     QVERIFY(result_.acks.isEmpty());
 }
 

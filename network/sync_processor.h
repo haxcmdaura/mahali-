@@ -45,9 +45,13 @@ public:
     explicit SyncProcessor(app::data::Database& db);
 
     SyncBatchResult process(const QByteArray& body, const QByteArray& signature, const QByteArray& key);
-    SyncBatchResult processJson(const QJsonArray& ops);
 
 private:
+    // The one and only operation-application loop. `process` authenticates and
+    // validates before calling here; keeping a second, unauthenticated entry
+    // point around invited a future route to bypass the HMAC check.
+    void applyBatch(const QJsonArray& ops, SyncBatchResult& result);
+
     SyncAppliedOp applySale(const QJsonObject& json, int cashSessionId, QString* error);
     SyncAppliedOp applyDebt(const QJsonObject& json, QString* error);
     SyncAppliedOp applyPayment(const QJsonObject& json, int cashSessionId, QString* error);

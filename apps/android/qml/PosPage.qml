@@ -3,6 +3,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "components"
+import "theme"
 
 // Sales are offline-first now: backend.sendSale() commits the sale and its
 // outbox row locally before returning. The network flush is asynchronous, so a
@@ -16,6 +18,10 @@ Page {
     property string checkoutStatus: ""
     property bool checkoutOk: false
     property var pendingWeightProduct: null
+    property bool printRequested: false
+    property bool creditSaleCompleted: false
+
+    background: Rectangle { color: Theme.background }
 
     function money(cents) {
         return (cents / 100).toFixed(2)
@@ -40,6 +46,12 @@ Page {
                 cents += row.unitPriceCents * row.quantity
         }
         root.cartTotalCents = cents
+        root.cartItemCount = cartModel.count
+    }
+
+    function clearSearch() {
+        searchField.text = ""
+        searchField.forceActiveFocus()
     }
 
     function weightLineTotalCents(product, grams) {
@@ -73,6 +85,7 @@ Page {
             if (row.productId === product.id && row.unitKind === "weight") {
                 cartModel.setProperty(i, "quantity", row.quantity + grams)
                 recalculateCart()
+                cartBounce.restart()
                 return
             }
         }
@@ -85,6 +98,7 @@ Page {
             unitKind: "weight"
         })
         recalculateCart()
+        cartBounce.restart()
     }
 
     function addProduct(product) {
@@ -101,6 +115,7 @@ Page {
                     && cartModel.get(i).unitKind !== "weight") {
                 cartModel.setProperty(i, "quantity", cartModel.get(i).quantity + 1)
                 recalculateCart()
+                cartBounce.restart()
                 return
             }
         }
@@ -114,6 +129,7 @@ Page {
             unitKind: "piece"
         })
         recalculateCart()
+        cartBounce.restart()
     }
 
     function changeQuantity(index, delta) {
@@ -127,6 +143,8 @@ Page {
         else
             cartModel.setProperty(index, "quantity", quantity)
         recalculateCart()
+        if (delta > 0)
+            cartBounce.restart()
     }
 
     function removeItem(index) {
@@ -178,12 +196,7 @@ Page {
         searchField.forceActiveFocus()
     }
 
-    function checkout() {
-        if (cartModel.count === 0) {
-            root.checkoutOk = false
-            root.checkoutStatus = qsTr("Le panier est vide")
-            return
-        }
+    function cartPayload() {
         var payload = []
         for (var i = 0; i < cartModel.count; ++i) {
             var row = cartModel.get(i)
@@ -197,6 +210,50 @@ Page {
                 piecesConsumed: row.quantity
             })
         }
+        return payload
+    }
+
+    function openCreditDialog() {
+        if (cartModel.count === 0) {
+            root.checkoutOk = false
+            root.checkoutStatus = qsTr("Le panier est vide")
+            return
+        }
+        creditDialog.statusText = ""
+        creditDialog.open()
+    }
+
+    function completeCreditSale(customer) {
+        if (!customer || customer.id === undefined) {
+            return
+        }
+        var ok = backend.sendDebtSale(root.cartPayload(),
+                                      root.cartTotalCents / 100.0,
+                                      customer.id)
+        if (ok) {
+            root.checkoutOk = true
+            root.checkoutStatus = qsTr("Vente à crédit enregistrée")
+            root.creditSaleCompleted = true
+            root.printRequested = false
+            clearCart()
+            creditDialog.close()
+        } else {
+            var message = backend.lastError.length > 0
+                          ? backend.lastError
+                          : qsTr("Vente à crédit impossible.")
+            root.checkoutOk = false
+            root.checkoutStatus = message
+            creditDialog.statusText = message
+        }
+    }
+
+    function checkout() {
+        if (cartModel.count === 0) {
+            root.checkoutOk = false
+            root.checkoutStatus = qsTr("Le panier est vide")
+            return
+        }
+        var payload = root.cartPayload()
 
         root.lastBackendStatus = ""
         var ok = backend.sendSale(payload, root.cartTotalCents / 100.0)
@@ -206,6 +263,8 @@ Page {
                     ? root.lastBackendStatus
                     : qsTr("Vente enregistrée localement")
             clearCart()
+            root.printRequested = false
+            root.creditSaleCompleted = false
             searchField.forceActiveFocus()
         } else {
             root.checkoutStatus = root.lastBackendStatus.length > 0
@@ -215,18 +274,21 @@ Page {
     }
 
     header: ToolBar {
+        background: Rectangle { color: Theme.surface }
+
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 16
-            anchors.rightMargin: 16
-            spacing: 8
+            anchors.leftMargin: Theme.spacingMedium
+            anchors.rightMargin: Theme.spacingMedium
+            spacing: Theme.spacingSmall
 
             Label {
                 Layout.fillWidth: true
                 verticalAlignment: Text.AlignVCenter
                 text: qsTr("Vente")
                 font.bold: true
-                font.pixelSize: 20
+                font.pixelSize: Theme.fontTitle
+                color: Theme.text
             }
 
             Label {
@@ -234,8 +296,8 @@ Page {
                          && backend.currentOccasion.name.length > 0
                 text: (backend.currentOccasion.icon || "")
                       + " " + (backend.currentOccasion.name || "")
-                font.pixelSize: 12
-                color: Material.accent
+                font.pixelSize: Theme.fontCaption
+                color: Theme.primary
                 elide: Text.ElideRight
             }
         }
@@ -248,27 +310,29 @@ Page {
         Label {
             id: syncIndicator
             Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
-            Layout.topMargin: 8
-            font.pixelSize: 12
+            Layout.leftMargin: Theme.spacingMedium
+            Layout.rightMargin: Theme.spacingMedium
+            Layout.topMargin: Theme.spacingSmall
+            font.pixelSize: Theme.fontCaption
             wrapMode: Text.WordWrap
             text: backend.syncing
                   ? qsTr("جاري المزامنة...")
                   : backend.pendingCount > 0
                     ? qsTr("غير متصل — %1 بيع في الانتظار").arg(backend.pendingCount)
-                    : qsTr("متزامن ✓")
+                    : qsTr("متزامن")
             color: backend.syncing
-                   ? Material.accent
-                   : backend.pendingCount > 0 ? "#b45309" : "#15803d"
+                   ? Theme.primary
+                   : backend.pendingCount > 0 ? Theme.warning : Theme.success
+            opacity: backend.syncing ? 1.0 : 0.85
+            Behavior on opacity { NumberAnimation { duration: Theme.animationMedium } }
+            Behavior on color { ColorAnimation { duration: Theme.animationMedium } }
         }
 
-        TextField {
+        AppTextField {
             id: searchField
             Layout.fillWidth: true
-            Layout.margins: 12
-            Layout.minimumHeight: 52
-            placeholderText: qsTr("Scanner ou chercher un produit…")
+            Layout.margins: Theme.spacingMedium
+            label: qsTr("Scanner ou chercher un produit…")
             inputMethodHints: Qt.ImhNoPredictiveText
             onAccepted: root.addFirstMatch()
         }
@@ -277,26 +341,33 @@ Page {
             Layout.fillWidth: true
             Layout.preferredHeight: searchField.text.trim().length > 0
                                     && root.visibleProducts.length > 0
-                                    ? Math.min(root.visibleProducts.length * 60, 220)
+                                    ? Math.min(root.visibleProducts.length * 60
+                                               + Theme.spacingSmall * 4, 260)
                                     : 0
             visible: searchField.text.trim().length > 0 && root.visibleProducts.length > 0
             clip: true
 
             Rectangle {
                 anchors.fill: parent
-                color: Material.background
-                border.color: "#e0e0e0"
+                anchors.margins: Theme.spacingSmall
+                radius: Theme.radiusMedium
+                color: Theme.surface
+                border.color: Theme.border
 
                 ListView {
                     id: resultsList
                     anchors.fill: parent
+                    anchors.margins: Theme.spacingSmall
                     clip: true
                     model: root.visibleProducts
 
                     delegate: Rectangle {
                         width: ListView.view.width
                         height: 60
-                        color: resultMouse.pressed ? "#eef2ff" : "transparent"
+                        color: resultMouse.pressed
+                               ? (Theme.dark ? "#26344A" : "#EEF2FF")
+                               : "transparent"
+                        radius: Theme.radiusSmall
 
                         RowLayout {
                             anchors.fill: parent
@@ -312,6 +383,7 @@ Page {
                                     Layout.fillWidth: true
                                     text: modelData.name
                                     font.bold: true
+                                    color: Theme.text
                                     elide: Text.ElideRight
                                 }
 
@@ -319,8 +391,8 @@ Page {
                                     Layout.fillWidth: true
                                     text: (modelData.barcode || "")
                                           + "  ·  " + root.money(root.unitPriceCents(modelData))
-                                    font.pixelSize: 12
-                                    opacity: 0.6
+                                    font.pixelSize: Theme.fontCaption
+                                    color: Theme.textMuted
                                     elide: Text.ElideRight
                                 }
                             }
@@ -328,7 +400,7 @@ Page {
                             Label {
                                 text: "+"
                                 font.pixelSize: 26
-                                color: Material.accent
+                                color: Theme.primary
                             }
                         }
 
@@ -337,7 +409,7 @@ Page {
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             height: 1
-                            color: "#ececec"
+                            color: Theme.divider
                         }
 
                         MouseArea {
@@ -345,8 +417,7 @@ Page {
                             anchors.fill: parent
                             onClicked: {
                                 root.addProduct(modelData)
-                                searchField.text = ""
-                                searchField.forceActiveFocus()
+                                root.clearSearch()
                             }
                         }
                     }
@@ -358,9 +429,43 @@ Page {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: Theme.spacingSmall
+                radius: Theme.radiusLarge
+                color: Theme.surface
+                border.color: Theme.border
+            }
+
+            RowLayout {
+                id: cartHeader
+                anchors.left: parent.left
+                anchors.right: parent.right
+                anchors.top: parent.top
+                anchors.leftMargin: Theme.spacingMedium
+                anchors.rightMargin: Theme.spacingMedium
+                anchors.topMargin: Theme.spacingMedium
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Panier")
+                    font.bold: true
+                    font.pixelSize: Theme.fontSubtitle
+                    color: Theme.text
+                }
+
+                Label {
+                    text: qsTr("%1 article(s)").arg(root.cartItemCount)
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.textMuted
+                }
+            }
+
             ListView {
                 id: cartList
                 anchors.fill: parent
+                anchors.margins: Theme.spacingMedium
+                anchors.topMargin: cartHeader.height + Theme.spacingMedium
                 clip: true
                 model: ListModel { id: cartModel }
 
@@ -371,9 +476,9 @@ Page {
 
                     RowLayout {
                         anchors.fill: parent
-                        anchors.leftMargin: 12
-                        anchors.rightMargin: 8
-                        spacing: 6
+                        anchors.leftMargin: Theme.spacingSmall
+                        anchors.rightMargin: Theme.spacingSmall
+                        spacing: Theme.spacingTiny
 
                         ColumnLayout {
                             Layout.fillWidth: true
@@ -383,6 +488,7 @@ Page {
                                 Layout.fillWidth: true
                                 text: model.name
                                 font.bold: true
+                                color: Theme.text
                                 elide: Text.ElideRight
                             }
 
@@ -391,26 +497,17 @@ Page {
                                 text: model.unitKind === "weight"
                                       ? model.name + " — " + model.quantity + " غ"
                                       : root.money(model.unitPriceCents) + " × " + model.quantity
-                                font.pixelSize: 12
-                                opacity: 0.7
+                                font.pixelSize: Theme.fontCaption
+                                color: Theme.textMuted
                             }
                         }
 
-                        Button {
+                        AppButton {
+                            kind: "secondary"
                             text: "−"
                             implicitWidth: 44
                             implicitHeight: 44
                             visible: model.unitKind !== "weight"
-                            Material.background: "#e0e0e0"
-                            Material.foreground: "#000000"
-                            contentItem: Text {
-                                text: parent.text
-                                font.pixelSize: 22
-                                font.bold: true
-                                color: "#000000"
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
                             onClicked: root.changeQuantity(index, -1)
                         }
 
@@ -419,23 +516,15 @@ Page {
                             Layout.preferredWidth: 28
                             horizontalAlignment: Text.AlignHCenter
                             font.bold: true
+                            color: Theme.text
                         }
 
-                        Button {
+                        AppButton {
+                            kind: "secondary"
                             text: "+"
                             implicitWidth: 44
                             implicitHeight: 44
                             visible: model.unitKind !== "weight"
-                            Material.background: "#e0e0e0"
-                            Material.foreground: "#000000"
-                            contentItem: Text {
-                                text: parent.text
-                                font.pixelSize: 22
-                                font.bold: true
-                                color: "#000000"
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
                             onClicked: root.changeQuantity(index, 1)
                         }
 
@@ -446,13 +535,14 @@ Page {
                             Layout.preferredWidth: 76
                             horizontalAlignment: Text.AlignRight
                             font.bold: true
+                            color: Theme.text
                         }
 
-                        Button {
+                        AppButton {
+                            kind: "danger"
                             text: "×"
-                            implicitWidth: 44
-                            implicitHeight: 44
-                            flat: true
+                            implicitWidth: 42
+                            implicitHeight: 42
                             onClicked: root.removeItem(index)
                         }
                     }
@@ -462,7 +552,7 @@ Page {
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         height: 1
-                        color: "#ececec"
+                        color: Theme.divider
                     }
                 }
             }
@@ -471,26 +561,37 @@ Page {
                 anchors.centerIn: parent
                 visible: cartModel.count === 0
                 text: qsTr("Le panier est vide")
-                opacity: 0.5
-                font.pixelSize: 18
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontSubtitle
             }
         }
 
         Pane {
             Layout.fillWidth: true
-            padding: 12
+            padding: Theme.spacingMedium
+            background: Rectangle {
+                color: Theme.surface
+                radius: Theme.radiusLarge
+                border.color: Theme.border
+            }
 
             ColumnLayout {
                 anchors.fill: parent
-                spacing: 8
+                spacing: Theme.spacingSmall
+
+                Rectangle {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 1
+                    color: Theme.divider
+                }
 
                 RowLayout {
                     Layout.fillWidth: true
 
                     Label {
                         text: qsTr("Total")
-                        font.pixelSize: 16
-                        opacity: 0.7
+                        font.pixelSize: Theme.fontSubtitle
+                        color: Theme.textMuted
                     }
 
                     Item {
@@ -498,10 +599,12 @@ Page {
                     }
 
                     Label {
+                        id: totalValue
                         text: root.money(root.cartTotalCents)
-                        font.pixelSize: 26
+                        font.pixelSize: 28
                         font.bold: true
-                        color: Material.accent
+                        color: Theme.primary
+                        transformOrigin: Item.Center
                     }
                 }
 
@@ -509,20 +612,73 @@ Page {
                     Layout.fillWidth: true
                     wrapMode: Text.WordWrap
                     visible: text.length > 0
-                    text: root.checkoutStatus
-                    color: root.checkoutOk ? "#15803d" : "#b91c1c"
+                    text: root.printRequested && backend.printerStatus.length > 0
+                          ? backend.printerStatus
+                          : root.checkoutStatus
+                    color: root.printRequested
+                           ? Theme.textMuted
+                           : (root.checkoutOk ? Theme.success : Theme.error)
+                    font.pixelSize: Theme.fontBody
                 }
 
-                Button {
+                RowLayout {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 58
-                    text: qsTr("Payer")
-                    font.pixelSize: 18
-                    font.bold: true
-                    enabled: cartModel.count > 0
-                    onClicked: root.checkout()
+                    spacing: Theme.spacingSmall
+
+                    AppButton {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 58
+                        text: qsTr("Payer")
+                        font.pixelSize: 16
+                        enabled: cartModel.count > 0
+                        onClicked: root.checkout()
+                    }
+
+                    AppButton {
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 58
+                        kind: "secondary"
+                        text: qsTr("Crédit")
+                        font.pixelSize: 16
+                        enabled: cartModel.count > 0
+                        onClicked: root.openCreditDialog()
+                    }
+                }
+
+                AppButton {
+                    Layout.fillWidth: true
+                    kind: "secondary"
+                    visible: backend.lastSaleId > 0 && !root.creditSaleCompleted
+                    text: qsTr("Imprimer le ticket")
+                    onClicked: {
+                        root.printRequested = true
+                        root.checkoutStatus = qsTr("Impression en cours…")
+                        backend.printReceipt(backend.lastSaleId)
+                    }
                 }
             }
+        }
+    }
+
+    SequentialAnimation {
+        id: cartBounce
+
+        NumberAnimation {
+            target: totalValue
+            property: "scale"
+            from: 1.0
+            to: 1.08
+            duration: Theme.animationFast
+            easing.type: Easing.OutQuad
+        }
+
+        NumberAnimation {
+            target: totalValue
+            property: "scale"
+            from: 1.08
+            to: 1.0
+            duration: Theme.animationMedium
+            easing.type: Easing.OutBack
         }
     }
 
@@ -580,13 +736,14 @@ Page {
             RowLayout {
                 Layout.fillWidth: true
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
+                    kind: "secondary"
                     text: qsTr("إلغاء")
                     onClicked: weightDialog.close()
                 }
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
                     text: qsTr("إضافة للسلة")
                     enabled: weightDialog.gramsValue > 0
@@ -631,13 +788,14 @@ Page {
             RowLayout {
                 Layout.fillWidth: true
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
+                    kind: "secondary"
                     text: qsTr("إلغاء")
                     onClicked: weightConfirmDialog.close()
                 }
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
                     text: qsTr("نعم")
                     onClicked: {
@@ -646,6 +804,240 @@ Page {
                         weightConfirmDialog.close()
                         weightDialog.close()
                     }
+                }
+            }
+        }
+    }
+
+    Dialog {
+        id: creditDialog
+        parent: Overlay.overlay
+        x: Math.round((parent.width - width) / 2)
+        y: Math.round((parent.height - height) / 2)
+        width: Math.min(parent.width - 24, 460)
+        height: Math.min(parent.height - 96, 640)
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape
+        padding: 0
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusLarge
+        }
+
+        property string statusText: ""
+
+        readonly property var filteredCustomers: {
+            var query = creditSearch.text.trim().toLowerCase()
+            var all = backend.customers
+            var out = []
+            for (var i = 0; i < all.length; ++i) {
+                var customer = all[i]
+                if (customer.active === false) {
+                    continue
+                }
+                var name = (customer.name || "").toLowerCase()
+                var phone = (customer.phone || "").toLowerCase()
+                if (query.length === 0
+                        || name.indexOf(query) !== -1
+                        || phone.indexOf(query) !== -1) {
+                    out.push(customer)
+                }
+            }
+            return out
+        }
+
+        onOpened: {
+            creditSearch.text = ""
+            statusText = ""
+        }
+
+        header: ToolBar {
+            background: Rectangle { color: Theme.surface }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: Theme.spacingMedium
+                anchors.rightMargin: Theme.spacingMedium
+
+                Label {
+                    Layout.fillWidth: true
+                    text: qsTr("Vendre à crédit")
+                    font.bold: true
+                    font.pixelSize: Theme.fontTitle
+                    color: Theme.text
+                    elide: Text.ElideRight
+                }
+
+                AppButton {
+                    kind: "secondary"
+                    text: qsTr("Fermer")
+                    implicitWidth: 88
+                    onClicked: creditDialog.close()
+                }
+            }
+        }
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spacingSmall
+
+            AppTextField {
+                id: creditSearch
+                Layout.fillWidth: true
+                Layout.margins: Theme.spacingMedium
+                label: qsTr("Rechercher un client…")
+                inputMethodHints: Qt.ImhNoPredictiveText
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spacingMedium
+                Layout.rightMargin: Theme.spacingMedium
+                text: qsTr("Total à crédit : %1").arg(root.money(root.cartTotalCents))
+                font.bold: true
+                font.pixelSize: Theme.fontBody
+                color: Theme.primary
+            }
+
+            Label {
+                Layout.fillWidth: true
+                Layout.leftMargin: Theme.spacingMedium
+                Layout.rightMargin: Theme.spacingMedium
+                visible: creditDialog.statusText.length > 0
+                text: creditDialog.statusText
+                color: Theme.error
+                wrapMode: Text.WordWrap
+                font.pixelSize: Theme.fontBody
+            }
+
+            Item {
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+
+                ListView {
+                    id: creditList
+                    anchors.fill: parent
+                    anchors.leftMargin: Theme.spacingMedium
+                    anchors.rightMargin: Theme.spacingMedium
+                    clip: true
+                    model: creditDialog.filteredCustomers
+
+                    delegate: Item {
+                        width: ListView.view.width
+                        height: 68
+
+                        RowLayout {
+                            anchors.fill: parent
+                            spacing: Theme.spacingSmall
+
+                            ColumnLayout {
+                                Layout.fillWidth: true
+                                spacing: 2
+
+                                RowLayout {
+                                    Layout.fillWidth: true
+                                    spacing: Theme.spacingSmall
+
+                                    Label {
+                                        Layout.fillWidth: true
+                                        text: modelData.name
+                                        font.bold: true
+                                        font.pixelSize: Theme.fontBody
+                                        color: Theme.text
+                                        elide: Text.ElideRight
+                                    }
+
+                                    Rectangle {
+                                        visible: modelData.id < 0
+                                        color: Theme.dark ? "#3B2F17" : "#FFF3CD"
+                                        radius: Theme.radiusSmall
+                                        implicitHeight: 20
+                                        implicitWidth: creditUnsynced.implicitWidth + 10
+
+                                        Label {
+                                            id: creditUnsynced
+                                            anchors.centerIn: parent
+                                            text: qsTr("Non synchronisé")
+                                            color: Theme.warning
+                                            font.pixelSize: 9
+                                            font.bold: true
+                                        }
+                                    }
+                                }
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.phone && modelData.phone.length > 0
+                                          ? modelData.phone : qsTr("Sans téléphone")
+                                    color: Theme.textMuted
+                                    font.pixelSize: Theme.fontCaption
+                                    elide: Text.ElideRight
+                                }
+                            }
+
+                            ColumnLayout {
+                                spacing: 2
+
+                                Label {
+                                    text: root.money(modelData.balanceCents)
+                                    horizontalAlignment: Text.AlignRight
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontBody
+                                    color: Number(modelData.balanceCents || 0) > 0
+                                           ? Theme.error : Theme.textMuted
+                                }
+
+                                Label {
+                                    text: qsTr("Solde")
+                                    horizontalAlignment: Text.AlignRight
+                                    font.pixelSize: 9
+                                    color: Theme.textMuted
+                                }
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.left: parent.left
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            height: 1
+                            color: Theme.divider
+                        }
+
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: root.completeCreditSale(modelData)
+                        }
+                    }
+                }
+
+                Label {
+                    anchors.centerIn: parent
+                    width: parent.width - 48
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.WordWrap
+                    visible: creditList.count === 0
+                    text: creditSearch.text.trim().length > 0
+                          ? qsTr("Aucun client ne correspond à la recherche.")
+                          : qsTr("Aucun client. Ajoutez-en dans l'onglet Clients.")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontBody
+                }
+            }
+        }
+
+        footer: ToolBar {
+            background: Rectangle { color: Theme.surface }
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.margins: Theme.spacingMedium
+
+                AppButton {
+                    Layout.fillWidth: true
+                    kind: "secondary"
+                    text: qsTr("Annuler")
+                    onClicked: creditDialog.close()
                 }
             }
         }

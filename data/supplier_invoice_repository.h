@@ -14,6 +14,10 @@ struct SupplierInvoice {
     QString localPath;
     QString status;
     QString createdAt;
+    // JSON written by the OCR review dialog: supplier, total, date and raw text.
+    QString parsedData;
+    // The purchase this staged invoice was converted into; 0 means not yet.
+    int purchaseId = 0;
 };
 
 class SupplierInvoiceRepository {
@@ -24,6 +28,12 @@ public:
     std::optional<SupplierInvoice> findByUuid(const QString& uuid) const;
     int insert(const SupplierInvoice& invoice);
     bool updateStatus(const QString& uuid, const QString& status);
+    // One statement so the operator's confirmed fields and the imported state
+    // cannot drift apart if the write is interrupted.
+    bool updateParsedData(const QString& uuid, const QString& parsedData,
+                          const QString& status);
+    // Links the staging row to the purchase PurchaseService just recorded.
+    bool markConvertedToPurchase(const QString& uuid, int purchaseId);
 
     // The PC keeps received images in its own app-data folder and stores only
     // the path relative to AppDataLocation, so the database stays portable.

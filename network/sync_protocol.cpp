@@ -12,6 +12,19 @@ QByteArray SyncProtocol::hmacSha256(const QByteArray& payload, const QByteArray&
     return QMessageAuthenticationCode::hash(payload, key, QCryptographicHash::Sha256);
 }
 
+bool SyncProtocol::constantTimeEquals(const QByteArray& left, const QByteArray& right)
+{
+    if (left.size() != right.size()) {
+        return false;
+    }
+    unsigned char difference = 0;
+    for (qsizetype i = 0; i < left.size(); ++i) {
+        difference |= static_cast<unsigned char>(left.at(i))
+                      ^ static_cast<unsigned char>(right.at(i));
+    }
+    return difference == 0;
+}
+
 QByteArray SyncProtocol::serializeOp(const app::core::SyncOperation& op)
 {
     return app::core::SyncOpCodec::serialize(op);
@@ -39,6 +52,11 @@ SyncErrorClass SyncProtocol::errorClassForStatus(int httpStatus)
         // https->http downgrade); re-requesting the same URL hits the same
         // refusal.
         return SyncErrorClass::Permanent;
+    }
+    if (httpStatus == 408 || httpStatus == 425 || httpStatus == 429) {
+        // Timeout / too-early / rate-limited are transient: the same batch will
+        // be accepted later, so it must never be discarded as permanent.
+        return SyncErrorClass::Retry;
     }
     if (httpStatus >= 400 && httpStatus <= 499) {
         return SyncErrorClass::Permanent;

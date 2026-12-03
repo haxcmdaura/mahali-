@@ -1,0 +1,16 @@
+[Desktop Entry]
+Type=Application
+Version=1.0
+Name=Mahali
+Name[ar]=محلي
+Name[fr]=Mahali
+Comment=Offline-first POS, inventory, accounting and phone sync
+Comment[ar]=نقاط البيع والجرد والمحاسبة والمزامنة دون اتصال
+Comment[fr]=Caisse, stock, comptabilité et synchronisation hors ligne
+Exec=mahali-desktop
+Icon=mahali
+Terminal=false
+Categories=Office;Finance;
+Keywords=POS;Inventory;Accounting;Cash;Stock;
+StartupNotify=true
+StartupWMClass=mahali-desktop

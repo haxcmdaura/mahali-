@@ -67,6 +67,8 @@ target_sources(mahali-ui PRIVATE
     occasions_page.h
     invoices_page.cpp
     invoices_page.h
+    supplier_invoices_page.cpp
+    supplier_invoices_page.h
     reports_page.cpp
     reports_page.h
     settings_page.cpp

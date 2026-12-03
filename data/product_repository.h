@@ -37,6 +37,18 @@ public:
     std::vector<core::Product> findQuickItemsByName(const QString& query) const;
 
     int save(const core::Product& product);
+    // Phone-side staging: inserts a product under a fresh negative id and
+    // records no quantity; the caller writes the opening/restock movement so
+    // products.quantity stays equal to the stock ledger.
+    int insertWithNegativeId(const core::Product& product);
+    // Updates every descriptive/price field. quantity is deliberately omitted:
+    // stock moves through stock_movements and adjustStock.
+    bool update(const core::Product& product);
+    // Rewrites a staged negative id (or a missing positive id) to the id the PC
+    // assigned. Child rows and the product row move together inside the
+    // caller's transaction; foreign keys are deferred while the old row is
+    // replaced so barcode UNIQUE does not see two copies of it.
+    bool remapId(int oldId, int newId);
     void adjustStock(int productId, long long delta, const QString& reason);
     void setActive(int productId, bool active);
     void setSoldByWeight(int productId, bool value);
@@ -76,6 +88,7 @@ public:
                            long long addedCostCents);
 
 private:
+    int insertWithId(const core::Product& product, int id, long long quantity);
     Database& m_db;
 };
 

@@ -1,6 +1,9 @@
 #include <QtTest/QtTest>
 
 #include <QTemporaryDir>
+#include <QDir>
+#include <QFile>
+#include <QFileInfo>
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
@@ -8,7 +11,9 @@
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSqlQuery>
+#include <QStandardPaths>
 #include <QHostAddress>
+#include <QDateTime>
 #include <QEventLoop>
 
 #include "data/cash_movement_repository.h"
@@ -24,11 +29,78 @@
 #include "data/sale_repository.h"
 #include "data/setting_repository.h"
 #include "data/stock_movement_repository.h"
+#include "data/supplier_invoice_repository.h"
 #include "network/sync_processor.h"
 #include "network/sync_protocol.h"
 #include "network/sync_server.h"
 
 using namespace app;
+
+namespace {
+
+// Tests exercise the same authenticated path as production: build the JSON,
+// sign it, and hand it to process(). The old processJson helper was a second,
+// unauthenticated copy of the apply loop.
+network::SyncBatchResult processOps(network::SyncProcessor& processor,
+                                    const QJsonArray& ops)
+{
+    const QByteArray body = QJsonDocument(ops).toJson(QJsonDocument::Compact);
+    const QByteArray key = QByteArrayLiteral("test-key");
+    return processor.process(body, network::SyncProtocol::hmacSha256(body, key),
+                             key);
+}
+
+// Adds the timestamp + signature headers the PC now requires on every read.
+// `prefix` carries endpoint context, e.g. "from|to|" for /api/sales.
+void signGet(QNetworkRequest& request, const QByteArray& prefix,
+             const QByteArray& key)
+{
+    const QByteArray timestamp =
+        QByteArray::number(QDateTime::currentSecsSinceEpoch());
+    request.setRawHeader("X-Mahali-Timestamp", timestamp);
+    request.setRawHeader(
+        "X-Mahali-Signature",
+        network::SyncProtocol::hmacSha256(prefix + timestamp, key).toHex());
+}
+
+// Posts one signed supplier-invoice body and returns the parsed JSON reply.
+// The signature covers the exact bytes, as the real phone and endpoint do.
+QJsonObject postSupplierInvoice(quint16 port, const QByteArray& key,
+                                const QByteArray& json, int* status)
+{
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/supplier_invoices").arg(port)));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("X-Mahali-Signature",
+                         network::SyncProtocol::hmacSha256(json, key).toHex());
+
+    QNetworkReply* reply = manager.post(request, json);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+
+    if (status != nullptr) {
+        *status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+    }
+    const QJsonObject response = QJsonDocument::fromJson(reply->readAll()).object();
+    reply->deleteLater();
+    return response;
+}
+
+int invoiceRowCount(data::Database& db, const QString& uuid)
+{
+    QSqlQuery query(db.handle());
+    query.prepare(QStringLiteral(
+        "SELECT COUNT(*) FROM supplier_invoices WHERE uuid = ?"));
+    query.addBindValue(uuid);
+    if (!query.exec() || !query.next()) {
+        return -1;
+    }
+    return query.value(0).toInt();
+}
+
+} // namespace
 
 class SyncServerTest : public QObject
 {
@@ -40,6 +112,7 @@ private slots:
     void hmacInvalidRejected();
     void emptyBatchRejected();
     void oversizedBatchRejected();
+    void oversized_request_rejected();
     void saleAppliesSingleTransaction();
     void package_sale_lands_the_pieces_the_central_definition_says();
     void weight_sale_lands_the_grams_the_central_definition_says();
@@ -52,24 +125,29 @@ private slots:
     void emptyDeviceIdRejected();
     void invalidLegacyNumberIsReturnedAsOperationError();
     void sync_audit_actor_uses_device_id();
-    void processJsonReplayAlreadyApplied();
+    void authenticatedReplayAlreadyApplied();
     void occurredAtIsPreserved();
     void invalidOccurredAtIsRefused();
     void httpPostAppliesBatch();
     void syncAppliedSignalEmitted();
-    void productsGetRequiresKey();
-    void productsGetWithKeyReturnsCatalog();
+    void productsGetRejectsLegacyKeyHeader();
+    void productsGetWithSignatureReturnsCatalog();
     void get_sales_requires_hmac();
+    void get_sales_rejects_stale_timestamp();
     void get_sales_returns_today_by_default();
     void get_sales_with_from_to_filters();
     void occasionsGetRequiresKey();
     void occasionsGetReturnsTables();
     void occasionsSyncRequiresHmac();
+    void sync_server_rejects_bad_hmac_for_products();
     void occasionsSyncInsertsAndMapsNegativeIds();
     void occasionsSyncUpdatesModeAndDeletes();
     void pc_trusts_phone_total_and_occasion();
     void pc_resolves_offers_for_local_sales();
     void phone_sale_rolls_back_on_invalid_payload();
+    void supplier_invoice_endpoint_receives_image();
+    void supplier_invoice_endpoint_idempotent();
+    void supplier_invoice_endpoint_rejects_bad_hmac();
     void cleanup();
 
 private:
@@ -344,6 +422,35 @@ void SyncServerTest::oversizedBatchRejected()
     QVERIFY(!result.batchValid);
 }
 
+void SyncServerTest::oversized_request_rejected()
+{
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    // 20 MB: over the 5 MB JSON cap and deliberately unauthenticated, proving
+    // the size gate runs before any HMAC/JSON/DB work.
+    const QByteArray body(20 * 1024 * 1024, 'x');
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/sync").arg(port)));
+    request.setHeader(QNetworkRequest::ContentTypeHeader,
+                      QStringLiteral("application/json"));
+    request.setTransferTimeout(15000);
+
+    QNetworkAccessManager manager;
+    QNetworkReply* reply = manager.post(request, body);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
+             413);
+    reply->deleteLater();
+}
+
 void SyncServerTest::saleAppliesSingleTransaction()
 {
     data::Database db(m_dbPath, data::DatabaseMode::Server);
@@ -383,7 +490,7 @@ void SyncServerTest::package_sale_lands_the_pieces_the_central_definition_says()
                               /*unitPriceCents=*/1440, QStringLiteral("package"),
                               /*piecesConsumed=*/48, /*adjustmentCents=*/0));
 
-    const network::SyncBatchResult result = processor.processJson(ops);
+    const network::SyncBatchResult result = processOps(processor, ops);
     QVERIFY2(result.errors.isEmpty(),
              qPrintable(result.errors.empty() ? QStringLiteral("no error")
                                               : result.errors.first().message));
@@ -412,7 +519,7 @@ void SyncServerTest::weight_sale_lands_the_grams_the_central_definition_says()
                               /*unitPriceCents=*/120000, QStringLiteral("weight"),
                               /*piecesConsumed=*/250, /*adjustmentCents=*/0));
 
-    const network::SyncBatchResult result = processor.processJson(ops);
+    const network::SyncBatchResult result = processOps(processor, ops);
     QVERIFY2(result.errors.isEmpty(),
              qPrintable(result.errors.empty() ? QStringLiteral("no error")
                                               : result.errors.first().message));
@@ -498,8 +605,8 @@ void SyncServerTest::zeroOpIdRejected()
     QCOMPARE(result.errors.size(), 1);
     QVERIFY(result.errors[0].message.contains(QStringLiteral("opId")));
 
-    // Nothing was applied, including via processJson.
-    const network::SyncBatchResult direct = processor.processJson(ops);
+    // Nothing was applied through the unauthenticated shortcut either.
+    const network::SyncBatchResult direct = processOps(processor, ops);
     QVERIFY(direct.applied.isEmpty());
     QCOMPARE(direct.errors.size(), 1);
 }
@@ -521,7 +628,7 @@ void SyncServerTest::emptyDeviceIdRejected()
     QCOMPARE(result.errors.size(), 1);
     QVERIFY(result.errors[0].message.contains(QStringLiteral("deviceId")));
 
-    const network::SyncBatchResult direct = processor.processJson(ops);
+    const network::SyncBatchResult direct = processOps(processor, ops);
     QVERIFY(direct.applied.isEmpty());
     QCOMPARE(direct.errors.size(), 1);
 }
@@ -532,7 +639,7 @@ void SyncServerTest::invalidLegacyNumberIsReturnedAsOperationError()
     network::SyncProcessor processor(db);
     QJsonObject op = paymentOp(71, m_customerId, 100, QByteArrayLiteral("bad amount"), m_deviceId);
     op.insert(QStringLiteral("amountCents"), 100.7);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.errors.size(), 1);
     QCOMPARE(result.applied.size(), 0);
     QCOMPARE(result.errors.first().errorClass, network::SyncErrorClass::Permanent);
@@ -548,7 +655,7 @@ void SyncServerTest::sync_audit_actor_uses_device_id()
     ops.append(saleOp(72, m_deviceId, m_productId, 1, 12000));
     ops.append(paymentOp(73, m_customerId, 1000, QByteArrayLiteral("payment"), m_deviceId));
 
-    const network::SyncBatchResult result = processor.processJson(ops);
+    const network::SyncBatchResult result = processOps(processor, ops);
     QCOMPARE(result.applied.size(), 2);
     QVERIFY(result.errors.isEmpty());
 
@@ -559,7 +666,7 @@ void SyncServerTest::sync_audit_actor_uses_device_id()
     }
 }
 
-void SyncServerTest::processJsonReplayAlreadyApplied()
+void SyncServerTest::authenticatedReplayAlreadyApplied()
 {
     data::Database db(m_dbPath, data::DatabaseMode::Server);
     network::SyncProcessor processor(db);
@@ -574,10 +681,10 @@ void SyncServerTest::processJsonReplayAlreadyApplied()
     QCOMPARE(applied.applied.size(), 1);
     QVERIFY(!applied.applied[0].alreadyApplied);
 
-    // Replay the exact same op through processJson (test-only entry point):
+    // Replay the exact same op through the authenticated entry point:
     // must be reported alreadyApplied, not applied twice. This closes the
     // idempotency gap between the two application paths.
-    const network::SyncBatchResult replay = processor.processJson(first);
+    const network::SyncBatchResult replay = processOps(processor, first);
     QVERIFY(replay.batchValid);
     QCOMPARE(replay.applied.size(), 1);
     QVERIFY(replay.applied[0].alreadyApplied);
@@ -602,7 +709,7 @@ void SyncServerTest::occurredAtIsPreserved()
 
     QJsonObject op = saleOp(91, m_deviceId, m_productId, 1, 12000);
     op.insert(QStringLiteral("occurredAt"), businessTime.toString(Qt::ISODateWithMs));
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.errors.size(), 0);
     QCOMPARE(result.applied.size(), 1);
 
@@ -623,7 +730,7 @@ void SyncServerTest::invalidOccurredAtIsRefused()
 
     QJsonObject op = saleOp(92, m_deviceId, m_productId, 1, 12000);
     op.insert(QStringLiteral("occurredAt"), QStringLiteral("yesterday-ish"));
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.applied.size(), 0);
     QCOMPARE(result.errors.size(), 1);
     QVERIFY2(result.errors[0].message.contains(QStringLiteral("occurredAt")),
@@ -809,7 +916,7 @@ void SyncServerTest::duplicateInsideSingleBatchAppliesOnce()
     QCOMPARE(cash.sumBySessionId(m_openSessionId), 12000);
 }
 
-void SyncServerTest::productsGetRequiresKey()
+void SyncServerTest::productsGetRejectsLegacyKeyHeader()
 {
     QFile::remove(m_dbPath);
     data::Database db(m_dbPath, data::DatabaseMode::Server);
@@ -830,6 +937,8 @@ void SyncServerTest::productsGetRequiresKey()
 
     QNetworkAccessManager manager;
     QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/api/products").arg(port)));
+    // The old scheme sent the HMAC secret itself. It must no longer authorize.
+    request.setRawHeader("X-Mahali-Key", m_key);
     QNetworkReply* reply = manager.get(request);
     QEventLoop loop;
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
@@ -838,7 +947,7 @@ void SyncServerTest::productsGetRequiresKey()
     reply->deleteLater();
 }
 
-void SyncServerTest::productsGetWithKeyReturnsCatalog()
+void SyncServerTest::productsGetWithSignatureReturnsCatalog()
 {
     QFile::remove(m_dbPath);
     data::Database db(m_dbPath, data::DatabaseMode::Server);
@@ -864,7 +973,7 @@ void SyncServerTest::productsGetWithKeyReturnsCatalog()
 
     QNetworkAccessManager manager;
     QNetworkRequest request(QUrl(QStringLiteral("http://127.0.0.1:%1/api/products").arg(port)));
-    request.setRawHeader("X-Mahali-Key", m_key);
+    signGet(request, QByteArray(), m_key);
     QNetworkReply* reply = manager.get(request);
     QEventLoop loop;
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
@@ -893,22 +1002,19 @@ void SyncServerTest::productsGetWithKeyReturnsCatalog()
 
 namespace {
 
-QByteArray salesSignature(const QString& from, const QString& to, const QByteArray& key)
-{
-    return network::SyncProtocol::hmacSha256((from + QLatin1Char('|') + to).toUtf8(), key)
-        .toHex();
-}
-
-QJsonObject fetchSales(QNetworkAccessManager& manager, quint16 port, const QString& query,
-                       const QByteArray& signature, int* httpStatus)
+QJsonObject fetchSales(QNetworkAccessManager& manager, quint16 port,
+                       const QString& query, const QString& from,
+                       const QString& to, const QByteArray& key,
+                       int* httpStatus)
 {
     QUrl url(QStringLiteral("http://127.0.0.1:%1/api/sales").arg(port));
     if (!query.isEmpty()) {
         url.setQuery(query);
     }
     QNetworkRequest request(url);
-    if (!signature.isEmpty()) {
-        request.setRawHeader("X-Mahali-Signature", signature);
+    if (!key.isEmpty()) {
+        signGet(request,
+                (from + QLatin1Char('|') + to + QLatin1Char('|')).toUtf8(), key);
     }
     QNetworkReply* reply = manager.get(request);
     QEventLoop loop;
@@ -938,8 +1044,42 @@ void SyncServerTest::get_sales_requires_hmac()
 
     QNetworkAccessManager manager;
     int status = 0;
-    fetchSales(manager, port, QString(), QByteArray(), &status);
+    fetchSales(manager, port, QString(), QString(), QString(), QByteArray(), &status);
     QCOMPARE(status, 403);
+}
+
+void SyncServerTest::get_sales_rejects_stale_timestamp()
+{
+    QFile::remove(m_dbPath);
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    const QString today = QDate::currentDate().toString(Qt::ISODate);
+    const QByteArray stale =
+        QByteArray::number(QDateTime::currentSecsSinceEpoch() - 400);
+    const QByteArray prefix =
+        (today + QLatin1Char('|') + today + QLatin1Char('|')).toUtf8();
+
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/sales").arg(port)));
+    request.setRawHeader("X-Mahali-Timestamp", stale);
+    request.setRawHeader(
+        "X-Mahali-Signature",
+        network::SyncProtocol::hmacSha256(prefix + stale, m_key).toHex());
+    QNetworkReply* reply = manager.get(request);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(),
+             403);
+    reply->deleteLater();
 }
 
 void SyncServerTest::get_sales_returns_today_by_default()
@@ -977,7 +1117,7 @@ void SyncServerTest::get_sales_returns_today_by_default()
     QNetworkAccessManager manager;
     int status = 0;
     const QJsonObject payload =
-        fetchSales(manager, port, QString(), salesSignature(today, today, m_key), &status);
+        fetchSales(manager, port, QString(), today, today, m_key, &status);
     QCOMPARE(status, 200);
     QCOMPARE(payload.value(QStringLiteral("from")).toString(), today);
     QCOMPARE(payload.value(QStringLiteral("to")).toString(), today);
@@ -1048,8 +1188,7 @@ void SyncServerTest::get_sales_with_from_to_filters()
     // Only the requested day, even though another day is one row away.
     const QJsonObject dayOne = fetchSales(
         manager, port, QStringLiteral("from=2026-03-15&to=2026-03-15"),
-        salesSignature(QStringLiteral("2026-03-15"), QStringLiteral("2026-03-15"), m_key),
-        &status);
+        QStringLiteral("2026-03-15"), QStringLiteral("2026-03-15"), m_key, &status);
     QCOMPARE(status, 200);
     QCOMPARE(dayOne.value(QStringLiteral("total")).toInt(), 1);
     const QJsonArray rows = dayOne.value(QStringLiteral("sales")).toArray();
@@ -1061,13 +1200,12 @@ void SyncServerTest::get_sales_with_from_to_filters()
     // the same date pair signed for the wrong day is refused.
     const QJsonObject dayTwo = fetchSales(
         manager, port, QStringLiteral("from=2026-03-16&to=2026-03-16"),
-        salesSignature(QStringLiteral("2026-03-16"), QStringLiteral("2026-03-16"), m_key),
-        &status);
+        QStringLiteral("2026-03-16"), QStringLiteral("2026-03-16"), m_key, &status);
     QCOMPARE(status, 200);
     QCOMPARE(dayTwo.value(QStringLiteral("total")).toInt(), 1);
 
     fetchSales(manager, port, QStringLiteral("from=2026-03-16&to=2026-03-16"),
-               salesSignature(QStringLiteral("2026-03-15"), QStringLiteral("2026-03-15"), m_key),
+               QStringLiteral("2026-03-15"), QStringLiteral("2026-03-15"), m_key,
                &status);
     QCOMPARE(status, 403);
 }
@@ -1130,7 +1268,7 @@ void SyncServerTest::occasionsGetReturnsTables()
     QNetworkAccessManager manager;
     QNetworkRequest request(
         QUrl(QStringLiteral("http://127.0.0.1:%1/api/occasions").arg(port)));
-    request.setRawHeader("X-Mahali-Key", m_key);
+    signGet(request, QByteArray(), m_key);
     QNetworkReply* reply = manager.get(request);
     QEventLoop loop;
     QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
@@ -1184,6 +1322,52 @@ void SyncServerTest::occasionsSyncRequiresHmac()
     loop.exec();
     QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 403);
     reply->deleteLater();
+}
+
+void SyncServerTest::sync_server_rejects_bad_hmac_for_products()
+{
+    QFile::remove(m_dbPath);
+    seedDatabase();
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    QJsonObject product;
+    product.insert(QStringLiteral("id"), -1);
+    product.insert(QStringLiteral("barcode"), QStringLiteral("BAD-HMAC-1"));
+    product.insert(QStringLiteral("name"), QStringLiteral("Bad HMAC Product"));
+    product.insert(QStringLiteral("salePriceCents"), 100);
+    product.insert(QStringLiteral("costPriceCents"), 50);
+    product.insert(QStringLiteral("quantity"), 1);
+    product.insert(QStringLiteral("unit"), QStringLiteral("piece"));
+    product.insert(QStringLiteral("piecesPerPackage"), 1);
+    const QJsonArray body{product};
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/products/sync").arg(port)));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader(
+        "X-Mahali-Signature",
+        network::SyncProtocol::hmacSha256(json, QByteArrayLiteral("wrong-key")).toHex());
+    QNetworkReply* reply = manager.post(request, json);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 403);
+    reply->deleteLater();
+
+    const auto products =
+        data::ProductRepository(db).findAll(data::ProductRepository::Visibility::All);
+    for (const core::Product& stored : products) {
+        QVERIFY(stored.name != QStringLiteral("Bad HMAC Product"));
+    }
 }
 
 void SyncServerTest::occasionsSyncInsertsAndMapsNegativeIds()
@@ -1366,7 +1550,7 @@ void SyncServerTest::pc_trusts_phone_total_and_occasion()
     op.insert(QStringLiteral("occasionId"), occasionId);
 
     network::SyncProcessor processor(db);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QVERIFY2(result.errors.isEmpty(),
              result.errors.isEmpty() ? "" : qPrintable(result.errors.front().message));
     QCOMPARE(result.applied.size(), 1);
@@ -1440,7 +1624,7 @@ void SyncServerTest::phone_sale_rolls_back_on_invalid_payload()
     {
         QJsonObject op = saleOp(601, m_deviceId, m_productId, 1, 12000);
         op.remove(QStringLiteral("amountCents"));
-        const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+        const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
         QCOMPARE(result.errors.size(), 1);
         QVERIFY2(result.errors.front().message.contains(QStringLiteral("amountCents")),
                  qPrintable(result.errors.front().message));
@@ -1450,12 +1634,158 @@ void SyncServerTest::phone_sale_rolls_back_on_invalid_payload()
     {
         QJsonObject op = saleOp(602, m_deviceId, m_productId, 1, 12000);
         op.remove(QStringLiteral("occasionId"));
-        const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+        const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
         QCOMPARE(result.errors.size(), 1);
         QVERIFY2(result.errors.front().message.contains(QStringLiteral("occasionId")),
                  qPrintable(result.errors.front().message));
         QCOMPARE(data::SaleRepository(db).findAll().size(), std::size_t(0));
     }
+}
+
+void SyncServerTest::supplier_invoice_endpoint_receives_image()
+{
+    // Keep the staging files out of the developer's real app-data folder.
+    QStandardPaths::setTestModeEnabled(true);
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    const QString uuid = QStringLiteral("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    // A JPEG SOI/APP0 prefix is enough for the endpoint's format guard; no
+    // decoder runs in this phase.
+    const QByteArray image = QByteArray::fromHex("ffd8ffe000104a4649460001010000010001");
+    QJsonObject body;
+    body.insert(QStringLiteral("uuid"), uuid);
+    body.insert(QStringLiteral("imageBase64"), QString::fromLatin1(image.toBase64()));
+    body.insert(QStringLiteral("createdAt"), QStringLiteral("2026-12-01T10:11:12.000Z"));
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    int status = 0;
+    const QJsonObject response = postSupplierInvoice(port, m_key, json, &status);
+    QCOMPARE(status, 200);
+    QVERIFY(response.value(QStringLiteral("ok")).toBool());
+    QCOMPARE(response.value(QStringLiteral("alreadyApplied")).toBool(), false);
+    QCOMPARE(response.value(QStringLiteral("uuid")).toString(), uuid);
+    QCOMPARE(response.value(QStringLiteral("status")).toString(),
+             QStringLiteral("pending_review"));
+    QVERIFY(response.value(QStringLiteral("id")).toInt() > 0);
+
+    data::SupplierInvoiceRepository invoices(db);
+    const auto stored = invoices.findByUuid(uuid);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->status, QStringLiteral("pending_review"));
+    QCOMPARE(stored->createdAt, QStringLiteral("2026-12-01T10:11:12.000Z"));
+    QCOMPARE(stored->localPath,
+             QStringLiteral("pc_supplier_invoices/%1.jpg").arg(uuid));
+
+    const QString path = data::SupplierInvoiceRepository::pcImagePath(stored->localPath);
+    QVERIFY2(QFileInfo::exists(path), qPrintable(path));
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), image);
+    file.close();
+    QFile::remove(path);
+}
+
+void SyncServerTest::supplier_invoice_endpoint_idempotent()
+{
+    QStandardPaths::setTestModeEnabled(true);
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    const QString uuid = QStringLiteral("11111111-2222-3333-4444-555555555555");
+    const QByteArray firstImage = QByteArray::fromHex("ffd8ffe000104a4649460001");
+    const QByteArray secondImage = QByteArray::fromHex("ffd8ffe000104a4649460002");
+
+    const auto buildBody = [&uuid](const QByteArray& image) {
+        QJsonObject body;
+        body.insert(QStringLiteral("uuid"), uuid);
+        body.insert(QStringLiteral("imageBase64"), QString::fromLatin1(image.toBase64()));
+        body.insert(QStringLiteral("createdAt"), QStringLiteral("2026-12-01T12:00:00.000Z"));
+        return QJsonDocument(body).toJson(QJsonDocument::Compact);
+    };
+
+    int firstStatus = 0;
+    const QJsonObject first =
+        postSupplierInvoice(port, m_key, buildBody(firstImage), &firstStatus);
+    QCOMPARE(firstStatus, 200);
+    QCOMPARE(first.value(QStringLiteral("alreadyApplied")).toBool(), false);
+    const int firstId = first.value(QStringLiteral("id")).toInt();
+    QVERIFY(firstId > 0);
+
+    // Redelivery with different bytes must be ignored, not overwrite the first
+    // image or insert a second row.
+    int secondStatus = 0;
+    const QJsonObject second =
+        postSupplierInvoice(port, m_key, buildBody(secondImage), &secondStatus);
+    QCOMPARE(secondStatus, 200);
+    QVERIFY(second.value(QStringLiteral("ok")).toBool());
+    QCOMPARE(second.value(QStringLiteral("alreadyApplied")).toBool(), true);
+    QCOMPARE(second.value(QStringLiteral("id")).toInt(), firstId);
+
+    QCOMPARE(invoiceRowCount(db, uuid), 1);
+
+    data::SupplierInvoiceRepository invoices(db);
+    const auto stored = invoices.findByUuid(uuid);
+    QVERIFY(stored.has_value());
+    const QString path = data::SupplierInvoiceRepository::pcImagePath(stored->localPath);
+    QFile file(path);
+    QVERIFY(file.open(QIODevice::ReadOnly));
+    QCOMPARE(file.readAll(), firstImage);
+    file.close();
+    QFile::remove(path);
+}
+
+void SyncServerTest::supplier_invoice_endpoint_rejects_bad_hmac()
+{
+    QStandardPaths::setTestModeEnabled(true);
+
+    data::Database db(m_dbPath, data::DatabaseMode::Server);
+    network::SyncServer server(db, m_key);
+    QVERIFY(server.server().listen(QHostAddress::LocalHost, 0));
+    const quint16 port = server.server().serverPorts().isEmpty()
+                             ? 0
+                             : server.server().serverPorts().first();
+    QVERIFY(port != 0);
+
+    const QString uuid = QStringLiteral("99999999-8888-7777-6666-555555555555");
+    const QByteArray image = QByteArray::fromHex("ffd8ffe000104a4649460001");
+    QJsonObject body;
+    body.insert(QStringLiteral("uuid"), uuid);
+    body.insert(QStringLiteral("imageBase64"), QString::fromLatin1(image.toBase64()));
+    body.insert(QStringLiteral("createdAt"), QStringLiteral("2026-12-01T13:00:00.000Z"));
+    const QByteArray json = QJsonDocument(body).toJson(QJsonDocument::Compact);
+
+    QNetworkAccessManager manager;
+    QNetworkRequest request(
+        QUrl(QStringLiteral("http://127.0.0.1:%1/api/supplier_invoices").arg(port)));
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader("X-Mahali-Signature",
+                         network::SyncProtocol::hmacSha256(json,
+                                                           QByteArrayLiteral("wrong-key"))
+                             .toHex());
+    QNetworkReply* reply = manager.post(request, json);
+    QEventLoop loop;
+    QObject::connect(reply, &QNetworkReply::finished, &loop, &QEventLoop::quit);
+    loop.exec();
+    QCOMPARE(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt(), 403);
+    reply->deleteLater();
+
+    QCOMPARE(invoiceRowCount(db, uuid), 0);
+    const QString path = data::SupplierInvoiceRepository::pcImagePath(
+        QStringLiteral("pc_supplier_invoices/%1.jpg").arg(uuid));
+    QVERIFY(!QFileInfo::exists(path));
 }
 
 QTEST_GUILESS_MAIN(SyncServerTest)

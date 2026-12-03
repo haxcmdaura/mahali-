@@ -63,6 +63,7 @@
 #include "sales_page.h"
 #include "settings_page.h"
 #include "stock_page.h"
+#include "supplier_invoices_page.h"
 #include "suppliers_page.h"
 #include "users_page.h"
 #include "theme.h"
@@ -97,6 +98,7 @@ constexpr int Settings = 13;
 // every button built after it at the wrong page.
 constexpr int Stock = 14;
 constexpr int Invoices = 15;
+constexpr int SupplierInvoices = 16;
 } // namespace page
 
 // One of the quick square buttons in the top bar: one letter, nothing else.
@@ -232,6 +234,8 @@ MainWindow::MainWindow(app::data::Database& db, ServerController& controller, QW
          [](QWidget* w) { qobject_cast<StockPage*>(w)->refresh(); }},
         {[this] { return static_cast<QWidget*>(new InvoicesPage(m_db)); },
          [](QWidget* w) { qobject_cast<InvoicesPage*>(w)->refresh(); }},
+        {[this] { return static_cast<QWidget*>(new SupplierInvoicesPage(m_db)); },
+         [](QWidget* w) { qobject_cast<SupplierInvoicesPage*>(w)->refresh(); }},
     };
 
     // An empty widget per index until the page is opened. The stack keeps the
@@ -244,8 +248,8 @@ MainWindow::MainWindow(app::data::Database& db, ServerController& controller, QW
     // Index guards rather than trust: the stack and the page:: constants above
     // are written side by side, and a mismatch should fail loudly here rather
     // than show the wrong page to someone trying to take money.
-    Q_ASSERT(m_pages->count() == page::Invoices + 1);
-    Q_ASSERT(m_pageFactories.size() == page::Invoices + 1);
+    Q_ASSERT(m_pages->count() == page::SupplierInvoices + 1);
+    Q_ASSERT(m_pageFactories.size() == page::SupplierInvoices + 1);
 
     // A sale or payment from a phone lands in the same database, but the
     // operator usually keeps a page open while the phone syncs. Re-read only
@@ -255,6 +259,7 @@ MainWindow::MainWindow(app::data::Database& db, ServerController& controller, QW
         refreshPage(page::SalesOfDay);
         refreshPage(page::Products);
         refreshPage(page::Invoices);
+        refreshPage(page::SupplierInvoices);
     });
 
     auto* central = new QWidget;
@@ -440,6 +445,11 @@ ReportsPage* MainWindow::reportsPage()
     return qobject_cast<ReportsPage*>(ensurePage(page::Reports));
 }
 
+SupplierInvoicesPage* MainWindow::supplierInvoicesPage()
+{
+    return qobject_cast<SupplierInvoicesPage*>(ensurePage(page::SupplierInvoices));
+}
+
 SettingsPage* MainWindow::settingsPage()
 {
     return qobject_cast<SettingsPage*>(ensurePage(page::Settings));
@@ -465,7 +475,7 @@ void MainWindow::onPageChanged(int row)
     static const char* const pageNames[] = {
         "pos", "products", "customers", "suppliers", "cash-session", "sales", "expenses",
         "reports", "refunds", "audit-log", "users", "purchases", "occasions", "settings", "stock",
-        "invoices"};
+        "invoices", "supplier-invoices"};
     // The page is built before it is shown, so the operator never sees a
     // placeholder, and the re-read below lands on the widget now in the stack.
     const bool measureUi = qEnvironmentVariableIsSet("MAHALI_UI_PERF");
@@ -953,6 +963,7 @@ void MainWindow::buildNavForRole(const QString& role)
                            {Icon::Truck, tr("الموردون"), page::Suppliers},
                            {Icon::Truck, tr("Achats"), page::Purchases},
                            {Icon::Receipt, tr("Factures"), page::Invoices},
+                           {Icon::Truck, tr("Factures fournisseurs"), page::SupplierInvoices},
                            {Icon::Sun, tr("المناسبات"), page::Occasions},
                        });
 

@@ -78,6 +78,27 @@ QStringList tableColumns(const QSqlDatabase& db, const QString& table)
     return columns;
 }
 
+// Idempotent, runs on every open: supplier_invoices arrived before OCR had a
+// parsed_data column, so old phone/PC databases need the column added without
+// a schema-version bump. SQLite's ALTER is safe to skip once the column exists.
+void migrateSupplierInvoicesTable(const QSqlDatabase& db)
+{
+    const QStringList columns = tableColumns(db, QStringLiteral("supplier_invoices"));
+    if (columns.isEmpty()) {
+        return;
+    }
+    if (!columns.contains(QStringLiteral("parsed_data"))) {
+        QSqlQuery alter(db);
+        alter.exec(QStringLiteral(
+            "ALTER TABLE supplier_invoices ADD COLUMN parsed_data TEXT NOT NULL DEFAULT ''"));
+    }
+    if (!columns.contains(QStringLiteral("purchase_id"))) {
+        QSqlQuery alter(db);
+        alter.exec(QStringLiteral(
+            "ALTER TABLE supplier_invoices ADD COLUMN purchase_id INTEGER"));
+    }
+}
+
 // Idempotent, runs on every open: adds only the columns an older users table
 // lacks. SQLite forbids expression defaults in ALTER, so pre-existing rows get
 // an empty created_at.
@@ -658,7 +679,9 @@ void Database::createSchema()
             "uuid TEXT NOT NULL UNIQUE,"
             "local_path TEXT NOT NULL,"
             "status TEXT NOT NULL DEFAULT 'pending',"
-            "created_at TEXT NOT NULL);"),
+            "created_at TEXT NOT NULL,"
+            "parsed_data TEXT NOT NULL DEFAULT '',"
+            "purchase_id INTEGER);"),
 
         QStringLiteral(
             "CREATE TABLE IF NOT EXISTS sale_items ("
@@ -1029,6 +1052,7 @@ void Database::createSchema()
     // purchases + purchase_items indexes are created via schema above.
 
     migrateZakatSettingsIntoSettings(m_db);
+    migrateSupplierInvoicesTable(m_db);
     migrateUsersTable(m_db);
     migrateCustomersTable(m_db);
     migrateSuppliersTable(m_db);

@@ -1,224 +1,143 @@
-import QtQml
-import QtQml.Models
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "components"
+import "theme"
 
-// This page also uses backend.sendSale(), which now stores locally first and
-// syncs in the background. A true result means the sale is safe on the phone.
+// Inventory management on the phone. Sales live in the Vente tab; this page
+// owns the product rows, local CRUD, restock and the explicit PC sync buttons.
 Page {
     id: root
 
-    // Cart summary, kept as plain properties because ListModel.get() is not a
-    // notifiable binding source for a running total.
-    property int cartEntries: 0
-    property int cartItemCount: 0
-    property int cartTotalCents: 0
-    property string lastBackendStatus: ""
-    property string checkoutStatus: ""
-    property bool checkoutOk: false
-    property var pendingWeightProduct: null
+    property string syncStatus: ""
+    property var restockProduct: null
+
+    background: Rectangle { color: Theme.background }
 
     function money(cents) {
-        return (cents / 100).toFixed(2)
+        return (Number(cents || 0) / 100).toFixed(2)
     }
 
-    function unitPriceCents(product) {
-        return (product && product.effectivePriceCents !== undefined
-                && product.effectivePriceCents !== null)
-               ? product.effectivePriceCents
-               : (product ? product.salePriceCents : 0)
+    function stockText(product) {
+        var quantity = product && product.quantity !== undefined
+                       ? product.quantity : 0
+        return product && product.soldByWeight ? quantity + " g" : quantity
     }
 
-    function recalculateCart() {
-        var entries = cartModel.count
-        var units = 0
-        var cents = 0
-        for (var i = 0; i < entries; ++i) {
-            var row = cartModel.get(i)
-            if (row.unitKind === "weight") {
-                units += 1
-                cents += Math.floor(row.unitPriceCents * row.quantity / 1000)
-            } else {
-                units += row.quantity
-                cents += row.unitPriceCents * row.quantity
-            }
-        }
-        root.cartEntries = entries
-        root.cartItemCount = units
-        root.cartTotalCents = cents
-    }
-
-    function weightLineTotalCents(product, grams) {
-        if (!product || grams <= 0)
-            return 0
-        return Math.floor(root.unitPriceCents(product) * grams / 1000)
-    }
-
-    function cartGramsFor(productId) {
-        var grams = 0
-        for (var i = 0; i < cartModel.count; ++i) {
-            var row = cartModel.get(i)
-            if (row.productId === productId && row.unitKind === "weight")
-                grams += row.quantity
-        }
-        return grams
-    }
-
-    function openWeightDialog(product) {
-        root.pendingWeightProduct = product
-        weightField.text = ""
-        weightDialog.open()
-        weightField.forceActiveFocus()
-    }
-
-    function addWeightProduct(product, grams) {
-        if (!product || grams <= 0)
-            return
-        for (var i = 0; i < cartModel.count; ++i) {
-            var row = cartModel.get(i)
-            if (row.productId === product.id && row.unitKind === "weight") {
-                cartModel.setProperty(i, "quantity", row.quantity + grams)
-                recalculateCart()
-                return
-            }
-        }
-        cartModel.append({
-            productId: product.id,
-            name: product.name,
-            unitPriceCents: root.unitPriceCents(product),
-            basePriceCents: product.salePriceCents,
-            quantity: grams,
-            unitKind: "weight"
-        })
-        recalculateCart()
-    }
-
-    function addProduct(product) {
-        if (!product || product.id === undefined)
-            return
-        if (product.soldByWeight) {
-            openWeightDialog(product)
-            return
-        }
-
-        root.checkoutStatus = ""
-        for (var i = 0; i < cartModel.count; ++i) {
-            if (cartModel.get(i).productId === product.id
-                    && cartModel.get(i).unitKind !== "weight") {
-                cartModel.setProperty(i, "quantity", cartModel.get(i).quantity + 1)
-                recalculateCart()
-                return
-            }
-        }
-
-        cartModel.append({
-            productId: product.id,
-            name: product.name,
-            unitPriceCents: root.unitPriceCents(product),
-            basePriceCents: product.salePriceCents,
-            quantity: 1,
-            unitKind: "piece"
-        })
-        recalculateCart()
-    }
-
-    function changeQuantity(index, delta) {
-        if (index < 0 || index >= cartModel.count)
-            return
-
-        root.checkoutStatus = ""
-        var quantity = cartModel.get(index).quantity + delta
-        if (quantity <= 0)
-            cartModel.remove(index)
-        else
-            cartModel.setProperty(index, "quantity", quantity)
-        recalculateCart()
-    }
-
-    function removeItem(index) {
-        if (index < 0 || index >= cartModel.count)
-            return
-        root.checkoutStatus = ""
-        cartModel.remove(index)
-        recalculateCart()
-    }
-
-    function clearCart() {
-        cartModel.clear()
-        recalculateCart()
-    }
-
-    function checkout() {
-        if (cartModel.count === 0) {
-            root.checkoutOk = false
-            root.checkoutStatus = qsTr("Le panier est vide")
-            return
-        }
-        var payload = []
-        for (var i = 0; i < cartModel.count; ++i) {
-            var row = cartModel.get(i)
-            payload.push({
-                productId: row.productId,
-                quantity: row.quantity,
-                unitPriceCents: (row.basePriceCents !== undefined
-                                 && row.basePriceCents !== null)
-                                ? row.basePriceCents : row.unitPriceCents,
-                unitKind: row.unitKind,
-                piecesConsumed: row.quantity
-            })
-        }
-
-        root.lastBackendStatus = ""
-        var ok = backend.sendSale(payload, root.cartTotalCents / 100.0)
-        root.checkoutOk = ok
-        if (ok) {
-            root.checkoutStatus = root.lastBackendStatus.length > 0
-                    ? root.lastBackendStatus
-                    : qsTr("Vente enregistrée localement")
-            clearCart()
-        } else {
-            root.checkoutStatus = root.lastBackendStatus.length > 0
-                    ? root.lastBackendStatus
-                    : qsTr("Échec de l'envoi de la vente")
-        }
-    }
-
-    header: RowLayout {
-        spacing: 8
-
-        TextField {
-            id: searchField
-            Layout.fillWidth: true
-            Layout.minimumHeight: 48
-            placeholderText: qsTr("Code-barres ou nom…")
-        }
-
-        Label {
-            visible: backend.currentOccasion.name !== undefined
-                     && backend.currentOccasion.name.length > 0
-            text: (backend.currentOccasion.icon || "")
-                  + " " + (backend.currentOccasion.name || "")
-            font.pixelSize: 11
-            color: Material.accent
-            elide: Text.ElideRight
-            Layout.maximumWidth: 130
-        }
-    }
-
-    // Filtering is client-side on purpose: the backend hands over at most a
-    // capped slice of the table, so narrowing it in QML costs nothing and a
-    // scan never round-trips to C++ just to hide rows.
     readonly property var visibleProducts: {
         var query = searchField.text.trim().toLowerCase()
         var all = backend.products
-        if (query.length === 0)
+        if (query.length === 0) {
             return all
+        }
         return all.filter(function (product) {
-            return product.name.toLowerCase().indexOf(query) !== -1
-                || product.barcode.toLowerCase().indexOf(query) !== -1
+            var name = (product.name || "").toLowerCase()
+            var barcode = (product.barcode || "").toLowerCase()
+            return name.indexOf(query) !== -1 || barcode.indexOf(query) !== -1
         })
+    }
+
+    header: ToolBar {
+        background: Rectangle { color: Theme.surface }
+
+        leftPadding: Theme.spacingMedium
+        rightPadding: Theme.spacingMedium
+        topPadding: Theme.spacingSmall
+        bottomPadding: Theme.spacingSmall
+
+        contentItem: ColumnLayout {
+            spacing: Theme.spacingSmall
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacingSmall
+
+                AppTextField {
+                    id: searchField
+                    Layout.fillWidth: true
+                    label: qsTr("Rechercher un produit…")
+                    inputMethodHints: Qt.ImhNoPredictiveText
+                }
+
+                AppButton {
+                    text: qsTr("Ajouter")
+                    implicitWidth: 104
+                    onClicked: editor.openNew()
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacingSmall
+
+                AppButton {
+                    Layout.fillWidth: true
+                    kind: "secondary"
+                    text: qsTr("Mettre à jour depuis le PC")
+                    font.pixelSize: Theme.fontCaption
+                    onClicked: {
+                        root.syncStatus = qsTr("Mise à jour…")
+                        backend.syncProducts()
+                    }
+                }
+
+                AppButton {
+                    Layout.fillWidth: true
+                    text: qsTr("Envoyer au PC")
+                    font.pixelSize: Theme.fontCaption
+                    enabled: backend.unsyncedProductCount > 0
+                    onClicked: {
+                        root.syncStatus = qsTr("Envoi…")
+                        backend.syncProductsToPc()
+                    }
+                }
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: Theme.spacingSmall
+
+                Rectangle {
+                    visible: backend.unsyncedProductCount > 0
+                    color: Theme.dark ? "#3B2F17" : "#FFF3CD"
+                    radius: Theme.radiusPill
+                    implicitHeight: 30
+                    implicitWidth: dirtyLabel.implicitWidth + 18
+
+                    Label {
+                        id: dirtyLabel
+                        anchors.centerIn: parent
+                        text: qsTr("%1 non synchronisé(s)").arg(backend.unsyncedProductCount)
+                        color: Theme.warning
+                        font.pixelSize: Theme.fontCaption
+                        font.bold: true
+                    }
+                }
+
+                Label {
+                    id: pageSyncStatus
+                    Layout.fillWidth: true
+                    text: root.syncStatus
+                    visible: text.length > 0
+                    elide: Text.ElideRight
+                    font.pixelSize: Theme.fontCaption
+                    color: Theme.textMuted
+                    onTextChanged: syncStatusFade.restart()
+
+                    SequentialAnimation {
+                        id: syncStatusFade
+                        NumberAnimation {
+                            target: pageSyncStatus
+                            property: "opacity"
+                            from: 0.2
+                            to: 1
+                            duration: Theme.animationMedium
+                        }
+                    }
+                }
+            }
+        }
     }
 
     ListView {
@@ -226,363 +145,219 @@ Page {
         anchors.fill: parent
         clip: true
         model: root.visibleProducts
+        spacing: 0
 
-        delegate: Rectangle {
+        delegate: Item {
             width: ListView.view.width
-            height: 76
-            color: productMouse.pressed ? "#eef2ff" : "#ffffff"
+            height: card.implicitHeight + Theme.spacingSmall * 2
 
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: 12
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: modelData.name
-                        font.bold: true
-                        elide: Text.ElideRight
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: modelData.barcode
-                              + "  ·  " + root.money(root.unitPriceCents(modelData))
-                              + "  ·  " + modelData.quantity
-                        font.pixelSize: 12
-                        opacity: 0.6
-                        elide: Text.ElideRight
-                    }
-                }
-
-                Label {
-                    text: "+"
-                    font.pixelSize: 28
-                    color: "#1d4ed8"
-                }
-            }
-
-            Rectangle {
+            AppCard {
+                id: card
                 anchors.left: parent.left
                 anchors.right: parent.right
+                anchors.top: parent.top
                 anchors.bottom: parent.bottom
-                height: 1
-                color: "#e5e5e5"
-            }
+                anchors.margins: Theme.spacingSmall
 
-            MouseArea {
-                id: productMouse
-                anchors.fill: parent
-                onClicked: root.addProduct(modelData)
-            }
-        }
-    }
+                RowLayout {
+                    Layout.fillWidth: true
+                    spacing: Theme.spacingSmall
 
-    footer: Pane {
-        padding: 8
-
-        RowLayout {
-            anchors.fill: parent
-            spacing: 12
-
-            ColumnLayout {
-                Layout.fillWidth: true
-                spacing: 0
-
-                Label {
-                    text: qsTr("Panier : %1 article(s)").arg(root.cartItemCount)
-                    font.bold: true
-                }
-
-                Label {
-                    text: qsTr("Total : %1").arg(root.money(root.cartTotalCents))
-                    font.pixelSize: 16
-                    color: "#1d4ed8"
-                }
-            }
-
-            Button {
-                text: qsTr("Panier")
-                implicitHeight: 48
-                implicitWidth: 104
-                onClicked: cartDialog.open()
-            }
-        }
-    }
-
-    ListModel {
-        id: cartModel
-    }
-
-    Dialog {
-        id: cartDialog
-        parent: Overlay.overlay
-        x: Math.round((parent.width - width) / 2)
-        y: Math.round((parent.height - height) / 2)
-        width: Math.min(parent.width - 24, 520)
-        height: Math.min(parent.height - 32, 640)
-        modal: true
-        focus: true
-        closePolicy: Popup.CloseOnEscape
-        title: qsTr("Panier")
-        standardButtons: Dialog.Close
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 10
-
-            Label {
-                visible: cartModel.count === 0
-                text: qsTr("Le panier est vide")
-                opacity: 0.6
-                Layout.fillWidth: true
-                horizontalAlignment: Text.AlignHCenter
-            }
-
-            ListView {
-                id: cartList
-                Layout.fillWidth: true
-                Layout.fillHeight: true
-                clip: true
-                model: cartModel
-
-                delegate: Rectangle {
-                    width: ListView.view.width
-                    height: 72
-                    color: "transparent"
-
-                    RowLayout {
-                        anchors.fill: parent
-                        anchors.margins: 4
-                        spacing: 8
+                    Item {
+                        Layout.fillWidth: true
+                        implicitHeight: textColumn.implicitHeight
 
                         ColumnLayout {
-                            Layout.fillWidth: true
-                            spacing: 2
+                            id: textColumn
+                            anchors.fill: parent
+                            spacing: Theme.spacingTiny
+
+                            RowLayout {
+                                Layout.fillWidth: true
+                                spacing: Theme.spacingSmall
+
+                                Label {
+                                    Layout.fillWidth: true
+                                    text: modelData.name
+                                    font.bold: true
+                                    font.pixelSize: Theme.fontBody
+                                    color: Theme.text
+                                    elide: Text.ElideRight
+                                }
+
+                                Rectangle {
+                                    visible: modelData.id < 0
+                                    color: Theme.dark ? "#3B2F17" : "#FFF3CD"
+                                    radius: Theme.radiusSmall
+                                    implicitHeight: 22
+                                    implicitWidth: unsyncedLabel.implicitWidth + 12
+
+                                    Label {
+                                        id: unsyncedLabel
+                                        anchors.centerIn: parent
+                                        text: qsTr("Non synchronisé")
+                                        color: Theme.warning
+                                        font.pixelSize: 9
+                                        font.bold: true
+                                    }
+                                }
+                            }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: model.name
-                                font.bold: true
+                                text: (modelData.barcode || "—")
+                                      + "  ·  " + root.money(modelData.salePriceCents)
+                                      + (modelData.soldByWeight ? " /kg" : "")
+                                      + "  ·  " + root.stockText(modelData)
+                                font.pixelSize: Theme.fontCaption
+                                color: Theme.textMuted
                                 elide: Text.ElideRight
                             }
 
                             Label {
                                 Layout.fillWidth: true
-                                text: model.unitKind === "weight"
-                                      ? model.name + " — " + model.quantity + " غ"
-                                      : root.money(model.unitPriceCents) + " × " + model.quantity
-                                font.pixelSize: 12
-                                opacity: 0.7
+                                visible: modelData.active === false
+                                         || modelData.isQuickItem === true
+                                text: (modelData.active === false ? qsTr("Inactif")
+                                                                  : qsTr("Actif"))
+                                      + (modelData.isQuickItem === true
+                                         ? qsTr("  ·  Article rapide") : "")
+                                font.pixelSize: 10
+                                color: Theme.textMuted
+                                elide: Text.ElideRight
                             }
                         }
 
-                        Button {
-                            text: "-"
-                            implicitWidth: 48
-                            implicitHeight: 48
-                            visible: model.unitKind !== "weight"
-                            Material.background: "#e0e0e0"
-                            Material.foreground: "#000000"
-                            contentItem: Text {
-                                text: parent.text
-                                font.pixelSize: 22
-                                font.bold: true
-                                color: "#000000"
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            onClicked: root.changeQuantity(index, -1)
-                        }
-
-                        Label {
-                            text: model.quantity
-                            Layout.preferredWidth: 28
-                            horizontalAlignment: Text.AlignHCenter
-                            font.bold: true
-                        }
-
-                        Button {
-                            text: "+"
-                            implicitWidth: 48
-                            implicitHeight: 48
-                            visible: model.unitKind !== "weight"
-                            Material.background: "#e0e0e0"
-                            Material.foreground: "#000000"
-                            contentItem: Text {
-                                text: parent.text
-                                font.pixelSize: 22
-                                font.bold: true
-                                color: "#000000"
-                                horizontalAlignment: Text.AlignHCenter
-                                verticalAlignment: Text.AlignVCenter
-                            }
-                            onClicked: root.changeQuantity(index, 1)
-                        }
-
-                        Button {
-                            text: "×"
-                            implicitWidth: 44
-                            implicitHeight: 44
-                            flat: true
-                            onClicked: root.removeItem(index)
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: editor.openFor(modelData)
                         }
                     }
+
+                    AppButton {
+                        implicitWidth: 52
+                        implicitHeight: 52
+                        text: "+"
+                        font.pixelSize: 24
+                        Accessible.name: qsTr("Réapprovisionner")
+                        onClicked: root.openRestock(modelData)
+                    }
                 }
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-
-                Label {
-                    text: qsTr("Total : %1").arg(root.money(root.cartTotalCents))
-                    font.bold: true
-                    font.pixelSize: 18
-                }
-
-                Item {
-                    Layout.fillWidth: true
-                }
-            }
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                visible: text.length > 0
-                text: root.checkoutStatus
-                color: root.checkoutOk ? "#15803d" : "#b91c1c"
-            }
-
-            Button {
-                text: qsTr("Payer")
-                Layout.fillWidth: true
-                Layout.preferredHeight: 56
-                enabled: cartModel.count > 0
-                onClicked: root.checkout()
             }
         }
     }
 
+    Label {
+        anchors.centerIn: parent
+        width: parent.width - 48
+        horizontalAlignment: Text.AlignHCenter
+        wrapMode: Text.WordWrap
+        color: Theme.textMuted
+        font.pixelSize: Theme.fontBody
+        text: searchField.text.trim().length > 0
+              ? qsTr("Aucun produit ne correspond à la recherche.")
+              : qsTr("Aucun produit. Appuyez sur « Ajouter » pour en créer un.")
+        visible: productList.count === 0
+    }
+
+    function openRestock(product) {
+        if (!product || product.id === undefined) {
+            return
+        }
+        root.restockProduct = product
+        restockQuantity.value = 1
+        restockError.text = ""
+        restockDialog.open()
+    }
+
+    ProductEditorDialog {
+        id: editor
+        onSaved: root.syncStatus = qsTr("Produit enregistré")
+    }
+
     Dialog {
-        id: weightDialog
+        id: restockDialog
         parent: Overlay.overlay
         x: Math.round((parent.width - width) / 2)
         y: Math.round((parent.height - height) / 2)
-        width: Math.min(parent.width - 32, 420)
+        width: Math.min(parent.width - 32, 380)
         modal: true
         focus: true
         closePolicy: Popup.CloseOnEscape
-        title: qsTr("بيع بالوزن — ")
-               + (root.pendingWeightProduct ? root.pendingWeightProduct.name : "")
-        readonly property int gramsValue: parseInt(weightField.text) || 0
+        title: qsTr("Réapprovisionner")
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusLarge
+        }
 
         ColumnLayout {
             anchors.fill: parent
-            spacing: 12
+            spacing: Theme.spacingMedium
 
             Label {
+                Layout.fillWidth: true
+                text: root.restockProduct ? root.restockProduct.name : ""
+                font.bold: true
+                font.pixelSize: Theme.fontSubtitle
+                color: Theme.text
+                wrapMode: Text.WordWrap
+            }
+
+            Label {
+                Layout.fillWidth: true
+                text: qsTr("Quantité à ajouter (%1)")
+                      .arg(root.restockProduct && root.restockProduct.soldByWeight
+                           ? qsTr("grammes") : qsTr("pièces"))
+                font.pixelSize: Theme.fontBody
+                color: Theme.textMuted
+            }
+
+            SpinBox {
+                id: restockQuantity
+                Layout.fillWidth: true
+                Layout.minimumHeight: Theme.touchTarget
+                from: 1
+                to: 1000000000
+                editable: true
+                font.pixelSize: Theme.fontBody
+            }
+
+            Label {
+                id: restockError
                 Layout.fillWidth: true
                 wrapMode: Text.WordWrap
-                text: qsTr("السعر/كغ: %1 — الإجمالي: %2")
-                      .arg(root.money(root.pendingWeightProduct
-                                      ? root.unitPriceCents(root.pendingWeightProduct) : 0))
-                      .arg(root.money(root.weightLineTotalCents(root.pendingWeightProduct,
-                                                                weightDialog.gramsValue)))
-            }
-
-            TextField {
-                id: weightField
-                objectName: "weightField"
-                Layout.fillWidth: true
-                Layout.minimumHeight: 48
-                placeholderText: qsTr("الوزن (غرام)")
-                inputMethodHints: Qt.ImhDigitsOnly
-                validator: IntValidator { bottom: 1; top: 100000 }
-            }
-
-            Label {
-                Layout.fillWidth: true
-                visible: root.pendingWeightProduct
-                         && root.cartGramsFor(root.pendingWeightProduct.id) > 0
-                text: qsTr("في السلة حالياً: %1 غ")
-                      .arg(root.pendingWeightProduct
-                           ? root.cartGramsFor(root.pendingWeightProduct.id) : 0)
-                opacity: 0.7
+                color: Theme.error
+                font.pixelSize: Theme.fontBody
+                visible: text.length > 0
             }
 
             RowLayout {
                 Layout.fillWidth: true
+                spacing: Theme.spacingSmall
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
-                    text: qsTr("إلغاء")
-                    onClicked: weightDialog.close()
+                    kind: "secondary"
+                    text: qsTr("Annuler")
+                    onClicked: restockDialog.close()
                 }
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
-                    text: qsTr("إضافة للسلة")
-                    enabled: weightDialog.gramsValue > 0
+                    text: qsTr("Ajouter")
                     onClicked: {
-                        var grams = weightDialog.gramsValue
-                        if (grams <= 0)
-                            return
-                        if (grams > 2000) {
-                            weightConfirmDialog.grams = grams
-                            weightConfirmDialog.open()
+                        if (!root.restockProduct) {
                             return
                         }
-                        root.addWeightProduct(root.pendingWeightProduct, grams)
-                        weightDialog.close()
-                    }
-                }
-            }
-        }
-    }
-
-    Dialog {
-        id: weightConfirmDialog
-        parent: Overlay.overlay
-        x: Math.round((parent.width - width) / 2)
-        y: Math.round((parent.height - height) / 2)
-        width: Math.min(parent.width - 32, 360)
-        modal: true
-        focus: true
-        property int grams: 0
-        title: qsTr("تأكيد الوزن")
-
-        ColumnLayout {
-            anchors.fill: parent
-            spacing: 12
-
-            Label {
-                Layout.fillWidth: true
-                wrapMode: Text.WordWrap
-                text: qsTr("هل الوزن %1 غرام صحيح ؟").arg(weightConfirmDialog.grams)
-            }
-
-            RowLayout {
-                Layout.fillWidth: true
-
-                Button {
-                    Layout.fillWidth: true
-                    text: qsTr("إلغاء")
-                    onClicked: weightConfirmDialog.close()
-                }
-
-                Button {
-                    Layout.fillWidth: true
-                    text: qsTr("نعم")
-                    onClicked: {
-                        root.addWeightProduct(root.pendingWeightProduct,
-                                              weightConfirmDialog.grams)
-                        weightConfirmDialog.close()
-                        weightDialog.close()
+                        if (!backend.adjustStock(root.restockProduct.id,
+                                                 restockQuantity.value,
+                                                 "phone restock")) {
+                            restockError.text = backend.lastError.length > 0
+                                                ? backend.lastError
+                                                : qsTr("Réapprovisionnement impossible.")
+                            return
+                        }
+                        restockDialog.close()
                     }
                 }
             }
@@ -592,7 +367,7 @@ Page {
     Connections {
         target: backend
         function onSyncStatusChanged(status) {
-            root.lastBackendStatus = status
+            root.syncStatus = status
         }
     }
 }

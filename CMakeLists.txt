@@ -5,6 +5,8 @@ project(mahali
     DESCRIPTION "POS + Inventory + Accounting + Sync (offline-first grocery)"
     LANGUAGES CXX)
 
+include(GNUInstallDirs)
+
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_CXX_EXTENSIONS OFF)
@@ -51,3 +53,53 @@ add_subdirectory(apps)
 
 enable_testing()
 add_subdirectory(tests)
+
+# ---------------------------------------------------------------------------
+# CPack: Linux .deb / .tar.gz and Windows NSIS installer.
+#
+# The install() rules live beside their targets (apps/desktop/CMakeLists.txt)
+# so both CPack and a plain `cmake --install` produce the same layout.
+# linuxdeploy is used separately for the self-contained AppImage; see
+# packaging/linux/build-appimage.sh.
+# ---------------------------------------------------------------------------
+set(CPACK_PACKAGE_NAME "mahali")
+set(CPACK_PACKAGE_VENDOR "Mahali")
+set(CPACK_PACKAGE_DESCRIPTION_SUMMARY "${PROJECT_DESCRIPTION}")
+set(CPACK_PACKAGE_DESCRIPTION
+    "Mahali is an offline-first point of sale, inventory, accounting and phone-sync system for small grocery shops.")
+set(CPACK_PACKAGE_CONTACT "Mahali Maintainers <maintainers@mahali.local>")
+set(CPACK_PACKAGE_VERSION "${PROJECT_VERSION}")
+set(CPACK_PACKAGE_INSTALL_DIRECTORY "Mahali")
+set(CPACK_PACKAGE_EXECUTABLES "mahali-desktop" "Mahali")
+set(CPACK_CREATE_DESKTOP_LINKS "mahali-desktop")
+set(CPACK_PACKAGE_CHECKSUM "SHA256")
+if(NOT WIN32)
+    set(CPACK_STRIP_FILES ON)
+endif()
+
+if(WIN32)
+    set(CPACK_GENERATOR "NSIS;ZIP")
+    set(CPACK_NSIS_DISPLAY_NAME "Mahali")
+    set(CPACK_NSIS_PACKAGE_NAME "Mahali")
+    set(CPACK_NSIS_MUI_ICON "${CMAKE_SOURCE_DIR}/apps/desktop/mahali-orange.ico")
+    set(CPACK_NSIS_INSTALLED_ICON_NAME "mahali-desktop.exe")
+    set(CPACK_NSIS_ENABLE_UNINSTALL_BEFORE_INSTALL ON)
+    set(CPACK_NSIS_MODIFY_PATH OFF)
+    set(CPACK_NSIS_CONTACT "${CPACK_PACKAGE_CONTACT}")
+elseif(APPLE)
+    set(CPACK_GENERATOR "DragNDrop")
+else()
+    set(CPACK_GENERATOR "DEB;TGZ")
+    set(CPACK_DEBIAN_PACKAGE_NAME "mahali")
+    set(CPACK_DEBIAN_PACKAGE_MAINTAINER "${CPACK_PACKAGE_CONTACT}")
+    set(CPACK_DEBIAN_PACKAGE_SECTION "utils")
+    set(CPACK_DEBIAN_PACKAGE_SHLIBDEPS ON)
+    # Runtime plugins are loaded dynamically, so dpkg-shlibdeps cannot see
+    # them: the SQLite driver and the XCB platform integration are explicit
+    # hard dependencies. CPack appends the shlibdeps-discovered Qt libraries to
+    # this list.
+    set(CPACK_DEBIAN_PACKAGE_DEPENDS "libqt6sql6-sqlite, qt6-qpa-plugins")
+    set(CPACK_DEBIAN_FILE_NAME DEB-DEFAULT)
+endif()
+
+include(CPack)

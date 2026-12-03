@@ -286,7 +286,11 @@ DeviceOpResult DeviceLedgerService::recordCustomerDebt(int customerId, const QVe
         result.error = QStringLiteral("sale items are empty");
         return result;
     }
-    if (customerId <= 0) {
+    // A negative id is a customer created on this phone and not yet seen by the
+    // PC. The ledger records the debt locally; the customer push remaps the row
+    // and the queued operation before the outbox is drained. Only 0 means "no
+    // customer", which is genuinely invalid.
+    if (customerId == 0) {
         result.error = QStringLiteral("customer id is invalid");
         return result;
     }

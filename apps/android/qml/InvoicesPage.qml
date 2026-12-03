@@ -2,12 +2,16 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "components"
+import "theme"
 
 // Two tabs with two very different guarantees:
 //   "مبيعاتي"  — this phone's own sales, read from SQLite, works with no network.
 //   "كل المتجر" — the PC's sales for a day range, needs Réglages to be filled in.
 Page {
     id: root
+
+    background: Rectangle { color: Theme.background }
 
     function money(cents) {
         return ((cents || 0) / 100).toFixed(2)
@@ -34,14 +38,17 @@ Page {
     }
 
     header: ToolBar {
+        background: Rectangle { color: Theme.surface }
+
         Label {
             anchors.fill: parent
-            anchors.leftMargin: 16
-            anchors.rightMargin: 16
+            anchors.leftMargin: Theme.spacingMedium
+            anchors.rightMargin: Theme.spacingMedium
             verticalAlignment: Text.AlignVCenter
             text: qsTr("Factures")
             font.bold: true
-            font.pixelSize: 20
+            font.pixelSize: Theme.fontTitle
+            color: Theme.text
         }
     }
 
@@ -82,7 +89,8 @@ Page {
                         font.bold: true
                     }
 
-                    Button {
+                    AppButton {
+                        kind: "secondary"
                         text: qsTr("تحديث")
                         onClicked: backend.refreshLocalSales()
                     }
@@ -116,30 +124,34 @@ Page {
             ColumnLayout {
                 spacing: 8
 
-                RowLayout {
+                ColumnLayout {
                     Layout.fillWidth: true
-                    Layout.margins: 12
-                    spacing: 8
+                    Layout.margins: Theme.spacingMedium
+                    spacing: Theme.spacingSmall
 
-                    TextField {
-                        id: fromField
+                    RowLayout {
                         Layout.fillWidth: true
-                        Layout.minimumHeight: 44
-                        placeholderText: qsTr("من (YYYY-MM-DD)")
-                        text: root.todayIso()
-                        inputMethodHints: Qt.ImhDate | Qt.ImhNoPredictiveText
+                        spacing: Theme.spacingSmall
+
+                        AppTextField {
+                            id: fromField
+                            Layout.fillWidth: true
+                            label: qsTr("من (YYYY-MM-DD)")
+                            text: root.todayIso()
+                            inputMethodHints: Qt.ImhDate | Qt.ImhNoPredictiveText
+                        }
+
+                        AppTextField {
+                            id: toField
+                            Layout.fillWidth: true
+                            label: qsTr("إلى (YYYY-MM-DD)")
+                            text: root.todayIso()
+                            inputMethodHints: Qt.ImhDate | Qt.ImhNoPredictiveText
+                        }
                     }
 
-                    TextField {
-                        id: toField
+                    AppButton {
                         Layout.fillWidth: true
-                        Layout.minimumHeight: 44
-                        placeholderText: qsTr("إلى (YYYY-MM-DD)")
-                        text: root.todayIso()
-                        inputMethodHints: Qt.ImhDate | Qt.ImhNoPredictiveText
-                    }
-
-                    Button {
                         text: qsTr("تحميل")
                         enabled: !backend.loadingStoreSales
                         onClicked: backend.fetchStoreSales(fromField.text.trim(),
@@ -174,7 +186,7 @@ Page {
                         text: backend.lastError.length > 0
                               ? qsTr("تعذر الاتصال — تحقق من Réglages")
                               : qsTr("لم يتم التحميل بعد")
-                        color: backend.lastError.length > 0 ? "#b91c1c" : "#000000"
+                        color: backend.lastError.length > 0 ? Theme.error : Theme.text
                         opacity: backend.lastError.length > 0 ? 1.0 : 0.6
                         font.pixelSize: 18
                     }
@@ -223,7 +235,7 @@ Page {
                 Label {
                     text: root.money(modelData.totalCents)
                     font.bold: true
-                    color: Material.accent
+                    color: Theme.primary
                 }
             }
 
@@ -232,7 +244,7 @@ Page {
                 anchors.right: parent.right
                 anchors.bottom: parent.bottom
                 height: 1
-                color: "#ececec"
+                color: Theme.divider
             }
 
             MouseArea {

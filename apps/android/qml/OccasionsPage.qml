@@ -2,6 +2,8 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "components"
+import "theme"
 
 // Occasions live on the phone as a first-class node: create/edit/delete them
 // here, attach offers, and choose auto/manual/disabled. Every change is written
@@ -10,6 +12,8 @@ Page {
     id: root
 
     property int editingOccasionId: 0
+
+    background: Rectangle { color: Theme.background }
 
     function money(cents) {
         return ((cents || 0) / 100).toFixed(2)
@@ -65,18 +69,21 @@ Page {
     }
 
     header: ToolBar {
+        background: Rectangle { color: Theme.surface }
+
         RowLayout {
             anchors.fill: parent
-            anchors.leftMargin: 16
-            anchors.rightMargin: 16
-            spacing: 8
+            anchors.leftMargin: Theme.spacingMedium
+            anchors.rightMargin: Theme.spacingMedium
+            spacing: Theme.spacingSmall
 
             Label {
                 Layout.fillWidth: true
                 verticalAlignment: Text.AlignVCenter
                 text: qsTr("المناسبات")
                 font.bold: true
-                font.pixelSize: 20
+                font.pixelSize: Theme.fontTitle
+                color: Theme.text
                 elide: Text.ElideRight
             }
 
@@ -85,8 +92,8 @@ Page {
                          && backend.currentOccasion.name.length > 0
                 text: (backend.currentOccasion.icon || "")
                       + " " + (backend.currentOccasion.name || "")
-                font.pixelSize: 12
-                color: Material.accent
+                font.pixelSize: Theme.fontCaption
+                color: Theme.primary
                 elide: Text.ElideRight
             }
         }
@@ -112,22 +119,23 @@ Page {
                 Layout.fillWidth: true
                 spacing: 6
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
+                    kind: backend.occasionMode === "auto" ? "primary" : "secondary"
                     text: qsTr("تلقائي")
-                    highlighted: backend.occasionMode === "auto"
                     onClicked: backend.setOccasionMode("auto", 0)
                 }
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
+                    kind: backend.occasionMode === "disabled" ? "primary" : "secondary"
                     text: qsTr("موقوف")
-                    highlighted: backend.occasionMode === "disabled"
                     onClicked: backend.setOccasionMode("disabled", 0)
                 }
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
+                    kind: "secondary"
                     text: qsTr("وضع الحاسوب")
                     onClicked: backend.followPcOccasionMode()
                 }
@@ -151,14 +159,15 @@ Page {
             Layout.rightMargin: 12
             spacing: 8
 
-            Button {
+            AppButton {
                 Layout.fillWidth: true
                 text: qsTr("مناسبة جديدة")
                 onClicked: occasionDialog.openFor(0)
             }
 
-            Button {
+            AppButton {
                 Layout.fillWidth: true
+                kind: "secondary"
                 text: qsTr("مزامنة مع الحاسوب")
                 onClicked: backend.syncOccasions()
             }
@@ -201,7 +210,7 @@ Page {
                             Label {
                                 text: modelData.active ? qsTr("نشطة") : qsTr("معطّلة")
                                 font.pixelSize: 12
-                                color: modelData.active ? "#15803d" : "#b91c1c"
+                                color: modelData.active ? Theme.success : Theme.error
                             }
                         }
 
@@ -255,7 +264,7 @@ Page {
                         anchors.right: parent.right
                         anchors.bottom: parent.bottom
                         height: 1
-                        color: "#ececec"
+                        color: Theme.divider
                     }
                 }
             }
@@ -386,7 +395,7 @@ Page {
                 checked: true
             }
 
-            Button {
+            AppButton {
                 Layout.fillWidth: true
                 Layout.minimumHeight: 50
                 text: qsTr("حفظ")
@@ -516,7 +525,7 @@ Page {
                 wrapMode: Text.WordWrap
                 visible: text.length > 0
                 text: offersDialog.formStatus
-                color: "#b91c1c"
+                color: Theme.error
             }
 
             Item {
@@ -568,7 +577,7 @@ Page {
                             anchors.right: parent.right
                             anchors.bottom: parent.bottom
                             height: 1
-                            color: "#ececec"
+                            color: Theme.divider
                         }
                     }
                 }
@@ -612,14 +621,16 @@ Page {
             RowLayout {
                 Layout.fillWidth: true
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
+                    kind: "secondary"
                     text: qsTr("إلغاء")
                     onClicked: confirmDeleteDialog.close()
                 }
 
-                Button {
+                AppButton {
                     Layout.fillWidth: true
+                    kind: "danger"
                     text: qsTr("حذف")
                     onClicked: {
                         backend.deleteOccasion(confirmDeleteDialog.occasionId)

@@ -4,11 +4,41 @@
 #include <QObject>
 #include <QTimer>
 
+#include <memory>
+
 #include "data/applied_op_repository.h"
 #include "data/database.h"
 #include "network/sync_server.h"
 
+class QThread;
+
 namespace app::ui {
+
+// Lives on the dedicated server thread. It owns its own Database connection
+// (Qt SQL connections are thread-affine) and the QHttpServer, so neither the
+// desktop UI nor the GUI DB handle is ever touched from the HTTP event loop.
+class ServerControllerWorker : public QObject {
+    Q_OBJECT
+
+public:
+    ServerControllerWorker(QString databasePath, QByteArray hmacKey);
+    ~ServerControllerWorker() override;
+
+public slots:
+    quint16 startAt(quint16 port);
+    void stop();
+
+signals:
+    void syncApplied();
+    void message(const QString& text);
+
+private:
+    QString m_databasePath;
+    QByteArray m_hmacKey;
+    std::unique_ptr<app::data::Database> m_db;
+    std::unique_ptr<network::SyncServer> m_server;
+    quint16 m_port = 0;
+};
 
 // Headless brain of the Windows central PC: owns the sync HTTP server and
 // answers pure-logic questions the UI shows. Kept UI-free on purpose so every
@@ -27,6 +57,7 @@ public:
     };
 
     ServerController(app::data::Database& db, const QByteArray& hmacKey, QObject* parent = nullptr);
+    ~ServerController() override;
 
     // The port the phone is told to use unless the shop overrides sync_port.
     static constexpr quint16 kDefaultPort = 8080;
@@ -68,7 +99,8 @@ private:
 
     app::data::Database& m_db;
     QByteArray m_hmacKey;
-    network::SyncServer m_server;
+    QThread* m_serverThread = nullptr;
+    ServerControllerWorker* m_worker = nullptr;
     QTimer m_statsTimer;
     quint16 m_port = 0;
     Stats m_stats;

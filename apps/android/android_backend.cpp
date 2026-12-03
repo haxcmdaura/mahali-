@@ -13,13 +13,16 @@
 #include <QJsonArray>
 #include <QJsonDocument>
 #include <QJsonObject>
+#include <QHash>
 #include <QNetworkAccessManager>
 #include <QNetworkInformation>
 #include <QNetworkReply>
 #include <QNetworkRequest>
 #include <QSqlError>
 #include <QSqlQuery>
+#include <QSet>
 #include <QStandardPaths>
+#include <QThread>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
@@ -27,6 +30,7 @@
 
 #include <cmath>
 #include <map>
+#include <memory>
 #include <vector>
 
 #if defined(Q_OS_ANDROID) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
@@ -36,10 +40,20 @@
 #if defined(Q_OS_ANDROID)
 #include <QVideoFrame>
 #include <QVideoSink>
+#include <QBluetoothAddress>
+#include <QBluetoothDeviceDiscoveryAgent>
+#include <QBluetoothDeviceInfo>
+#include <QBluetoothLocalDevice>
+#include <QBluetoothServiceInfo>
+#include <QBluetoothSocket>
+#include <QBluetoothUuid>
 #endif
+
+#include "printer_receipt.h"
 
 #include "core/sale.h"
 #include "core/sale_item.h"
+#include "data/customer_repository.h"
 #include "data/database.h"
 #include "data/device_identity.h"
 #include "data/device_ledger_service.h"
@@ -67,6 +81,22 @@ namespace {
 // this is the shell.
 constexpr int kMaxProducts = 200;
 
+// No socket is allowed to sit on the UI thread forever. A phone that roams off
+// the shop Wi-Fi can otherwise keep a request (and the "sync running" flag tied
+// to it) alive until the app is killed.
+constexpr int kNetworkTimeoutMs = 15000;
+
+// Written only by the drain thread and read once its finished signal is
+// delivered back to the GUI thread, so no locking is needed.
+struct FlushOutcome {
+    bool attempted = false;
+    bool stopped = false;
+    int permanentFailed = 0;
+    QString lastRejection;
+    QString stopMessage;
+    QString error;
+};
+
 const QString kServerUrlSetting = QStringLiteral("android_server_url");
 const QString kSyncKeySetting = QStringLiteral("android_sync_key");
 const QString kDeviceNameSetting = QStringLiteral("android_device_name");
@@ -76,6 +106,14 @@ const QString kActiveOccasionSetting = QStringLiteral("active_occasion_id");
 const QString kOccasionOverrideSetting = QStringLiteral("android_occasion_mode_override");
 const QString kDeletedOccasionsSetting = QStringLiteral("android_deleted_occasions");
 const QString kDeletedOffersSetting = QStringLiteral("android_deleted_offers");
+// A small durable dirty set: product ids whose fields/stock the phone changed
+// and the PC has not accepted yet. Negative staged ids are always sent, so this
+// mainly covers edits to products the PC already knows.
+const QString kDirtyProductIdsSetting = QStringLiteral("android_dirty_product_ids");
+const QString kDirtyCustomerIdsSetting = QStringLiteral("android_dirty_customer_ids");
+const QString kCustomerBalanceBaseSetting = QStringLiteral("android_customer_balance_base");
+const QString kPrinterAddressSetting = QStringLiteral("android_printer_address");
+const QString kPrinterNameSetting = QStringLiteral("android_printer_name");
 
 QString normalizedOccasionMode(QString mode)
 {
@@ -134,6 +172,33 @@ QUrl syncEndpoint(const QString& base)
 QUrl supplierInvoiceEndpoint(const QString& base)
 {
     return QUrl(normalizedBase(base) + QStringLiteral("/api/supplier_invoices"));
+}
+
+// HMAC-authenticated GET. The secret never travels on the wire: the signature
+// covers a UTC timestamp plus an endpoint-specific prefix (the sales day range)
+// and the server rejects a stamp outside its short acceptance window. This is
+// the exact payload the PC's verifySignedGet() rebuilds.
+void signGetRequest(QNetworkRequest& request, const QByteArray& prefix,
+                    const QByteArray& key)
+{
+    const QByteArray timestamp =
+        QByteArray::number(QDateTime::currentSecsSinceEpoch());
+    request.setRawHeader("X-Mahali-Timestamp", timestamp);
+    request.setRawHeader(
+        "X-Mahali-Signature",
+        app::network::SyncProtocol::hmacSha256(prefix + timestamp, key).toHex());
+}
+
+// A response is data only after its HMAC verifies. Reading the body here also
+// guarantees every caller parses exactly the bytes that were signed.
+bool takeSignedResponse(QNetworkReply* reply, const QByteArray& key,
+                        QByteArray* body)
+{
+    *body = reply->readAll();
+    const QByteArray signature = QByteArray::fromHex(
+        reply->rawHeader(app::network::kResponseSignatureHeader));
+    return app::network::SyncProtocol::constantTimeEquals(
+        signature, app::network::SyncProtocol::hmacSha256(*body, key));
 }
 
 QString supplierInvoiceDirectory()
@@ -198,6 +263,315 @@ QVariant optionalLongLong(const QJsonValue& value)
     return QVariant::fromValue(value.toVariant().toLongLong());
 }
 
+QSet<int> readDirtyProductIds(app::data::Database& db)
+{
+    QSet<int> ids;
+    const QString raw = app::data::SettingRepository(db)
+                            .value(kDirtyProductIdsSetting)
+                            .value_or(QString());
+    for (const QString& part : raw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        bool ok = false;
+        const int id = part.toInt(&ok);
+        if (ok && id != 0) {
+            ids.insert(id);
+        }
+    }
+    return ids;
+}
+
+void writeDirtyProductIds(app::data::Database& db, const QSet<int>& ids)
+{
+    app::data::SettingRepository settings(db);
+    if (ids.isEmpty()) {
+        settings.remove(kDirtyProductIdsSetting);
+        return;
+    }
+    QStringList parts;
+    parts.reserve(ids.size());
+    for (int id : ids) {
+        parts.append(QString::number(id));
+    }
+    parts.sort();
+    settings.set(kDirtyProductIdsSetting, parts.join(QLatin1Char(',')));
+}
+
+void markProductDirty(app::data::Database& db, int productId)
+{
+    if (productId == 0) {
+        return;
+    }
+    QSet<int> ids = readDirtyProductIds(db);
+    ids.insert(productId);
+    writeDirtyProductIds(db, ids);
+}
+
+QSet<int> readDirtyCustomerIds(app::data::Database& db)
+{
+    QSet<int> ids;
+    const QString raw = app::data::SettingRepository(db)
+                            .value(kDirtyCustomerIdsSetting)
+                            .value_or(QString());
+    for (const QString& part : raw.split(QLatin1Char(','), Qt::SkipEmptyParts)) {
+        bool ok = false;
+        const int id = part.toInt(&ok);
+        if (ok && id != 0) {
+            ids.insert(id);
+        }
+    }
+    return ids;
+}
+
+void writeDirtyCustomerIds(app::data::Database& db, const QSet<int>& ids)
+{
+    app::data::SettingRepository settings(db);
+    if (ids.isEmpty()) {
+        settings.remove(kDirtyCustomerIdsSetting);
+        return;
+    }
+    QStringList parts;
+    parts.reserve(ids.size());
+    for (int id : ids) {
+        parts.append(QString::number(id));
+    }
+    parts.sort();
+    settings.set(kDirtyCustomerIdsSetting, parts.join(QLatin1Char(',')));
+}
+
+void markCustomerDirty(app::data::Database& db, int customerId)
+{
+    if (customerId == 0) {
+        return;
+    }
+    QSet<int> ids = readDirtyCustomerIds(db);
+    ids.insert(customerId);
+    writeDirtyCustomerIds(db, ids);
+}
+
+// The PC's balance is a snapshot, not a local ledger. Persisting it keeps a
+// pulled customer's figure correct across a restart before the next pull.
+void writeCustomerBalances(app::data::Database& db,
+                           const QHash<int, long long>& balances)
+{
+    app::data::SettingRepository settings(db);
+    if (balances.isEmpty()) {
+        settings.remove(kCustomerBalanceBaseSetting);
+        return;
+    }
+    QJsonObject encoded;
+    for (auto it = balances.cbegin(); it != balances.cend(); ++it) {
+        encoded.insert(QString::number(it.key()), QString::number(it.value()));
+    }
+    settings.set(kCustomerBalanceBaseSetting,
+                 QString::fromUtf8(QJsonDocument(encoded).toJson(QJsonDocument::Compact)));
+}
+
+void readCustomerBalances(app::data::Database& db,
+                          QHash<int, long long>& balances)
+{
+    const QString raw = app::data::SettingRepository(db)
+                            .value(kCustomerBalanceBaseSetting)
+                            .value_or(QString());
+    const QJsonObject encoded = QJsonDocument::fromJson(raw.toUtf8()).object();
+    for (auto it = encoded.begin(); it != encoded.end(); ++it) {
+        bool ok = false;
+        const int id = it.key().toInt(&ok);
+        if (ok && id != 0) {
+            balances.insert(id, it.value().toString().toLongLong());
+        }
+    }
+}
+
+app::core::Product productFromMap(const QVariantMap& data)
+{
+    app::core::Product product;
+    product.id = data.value(QStringLiteral("id")).toInt();
+    product.barcode = data.value(QStringLiteral("barcode")).toString();
+    product.name = data.value(QStringLiteral("name")).toString().trimmed();
+    product.costPriceCents = data.value(QStringLiteral("costPriceCents")).toLongLong();
+    product.salePriceCents = data.value(QStringLiteral("salePriceCents")).toLongLong();
+    product.quantity = data.value(QStringLiteral("quantity")).toLongLong();
+    product.unit = data.value(QStringLiteral("unit")).toString();
+    product.packageSize = data.value(QStringLiteral("packageSize")).toInt();
+    product.active = data.value(QStringLiteral("active"), true).toBool();
+    product.soldByWeight = data.value(QStringLiteral("soldByWeight"), false).toBool();
+    product.packageName = data.value(QStringLiteral("packageName")).toString();
+    product.piecesPerPackage = data.value(QStringLiteral("piecesPerPackage"),
+                                          data.value(QStringLiteral("packageSize"), 1))
+                                   .toInt();
+    if (product.piecesPerPackage < 1) {
+        product.piecesPerPackage = 1;
+    }
+    product.packageSize = product.piecesPerPackage;
+    product.packageBarcode = data.value(QStringLiteral("packageBarcode")).toString();
+    product.packageCostCents = data.value(QStringLiteral("packageCostCents")).toLongLong();
+    product.isQuickItem = data.value(QStringLiteral("isQuickItem"), false).toBool();
+    product.restockDays = data.value(QStringLiteral("restockDays"), 1).toInt();
+    product.lastRestockedAt = data.value(QStringLiteral("lastRestockedAt")).toString();
+    return product;
+}
+
+QJsonObject productToJson(const app::core::Product& product)
+{
+    QJsonObject obj;
+    obj.insert(QStringLiteral("id"), product.id);
+    obj.insert(QStringLiteral("barcode"), product.barcode);
+    obj.insert(QStringLiteral("name"), product.name);
+    obj.insert(QStringLiteral("costPriceCents"),
+               static_cast<double>(product.costPriceCents));
+    obj.insert(QStringLiteral("salePriceCents"),
+               static_cast<double>(product.salePriceCents));
+    obj.insert(QStringLiteral("quantity"), static_cast<double>(product.quantity));
+    obj.insert(QStringLiteral("unit"), product.unit);
+    obj.insert(QStringLiteral("packageSize"), product.packageSize);
+    obj.insert(QStringLiteral("active"), product.active);
+    obj.insert(QStringLiteral("soldByWeight"), product.soldByWeight);
+    obj.insert(QStringLiteral("packageName"), product.packageName);
+    obj.insert(QStringLiteral("piecesPerPackage"), product.piecesPerPackage);
+    obj.insert(QStringLiteral("packageBarcode"), product.packageBarcode);
+    obj.insert(QStringLiteral("packageCostCents"),
+               static_cast<double>(product.packageCostCents));
+    obj.insert(QStringLiteral("isQuickItem"), product.isQuickItem);
+    obj.insert(QStringLiteral("restockDays"), product.restockDays);
+    obj.insert(QStringLiteral("lastRestockedAt"), product.lastRestockedAt);
+    return obj;
+}
+
+// A queued sale whose lines still point at a phone-local product cannot be
+// drained: the PC has no row for that id yet. The product push has to finish
+// (and rewrite the payload) first, otherwise the PC would reject the sale as an
+// unknown product and the op would be marked permanently failed.
+bool hasPendingOpWithNegativeProductId(app::data::Database& db)
+{
+    const std::vector<app::core::SyncOutboxEntry> pending =
+        app::data::SyncOutboxRepository(db).findPending(1000);
+    for (const app::core::SyncOutboxEntry& entry : pending) {
+        for (const app::core::SyncItem& item : entry.op.items) {
+            if (item.productId <= 0) {
+                return true;
+            }
+        }
+    }
+    return false;
+}
+
+// A CustomerDebt/CustomerPayment op carries the customer id in entityId. A
+// negative value is a phone-created customer; it must be pushed and remapped
+// before the op is allowed onto the wire.
+bool hasPendingOpWithNegativeCustomerId(app::data::Database& db)
+{
+    const std::vector<app::core::SyncOutboxEntry> pending =
+        app::data::SyncOutboxRepository(db).findPending(1000);
+    for (const app::core::SyncOutboxEntry& entry : pending) {
+        const app::core::SyncOpType type = entry.op.type;
+        if ((type == app::core::SyncOpType::CustomerDebt
+             || type == app::core::SyncOpType::CustomerPayment)
+            && entry.op.entityId <= 0) {
+            return true;
+        }
+    }
+    return false;
+}
+
+bool rewritePendingOutboxCustomerIds(app::data::Database& db,
+                                     const QHash<int, int>& idMap)
+{
+    if (idMap.isEmpty()) {
+        return true;
+    }
+
+    QVector<QPair<int, QByteArray>> rows;
+    {
+        QSqlQuery select(db.handle());
+        if (!select.exec(QStringLiteral(
+                "SELECT id, op_json FROM sync_outbox WHERE status = 'pending'"))) {
+            return false;
+        }
+        while (select.next()) {
+            rows.append(qMakePair(select.value(0).toInt(), select.value(1).toByteArray()));
+        }
+    }
+
+    for (const auto& row : rows) {
+        const QJsonDocument doc = QJsonDocument::fromJson(row.second);
+        if (!doc.isObject()) {
+            continue;
+        }
+        QJsonObject op = doc.object();
+        const int type = op.value(QStringLiteral("type")).toInt();
+        if (type != static_cast<int>(app::core::SyncOpType::CustomerDebt)
+            && type != static_cast<int>(app::core::SyncOpType::CustomerPayment)) {
+            continue;
+        }
+        const int oldCustomerId = op.value(QStringLiteral("entityId")).toInt();
+        const auto mapped = idMap.constFind(oldCustomerId);
+        if (mapped == idMap.constEnd() || mapped.value() <= 0) {
+            continue;
+        }
+        op.insert(QStringLiteral("entityId"), mapped.value());
+        QSqlQuery update(db.handle());
+        update.prepare(QStringLiteral("UPDATE sync_outbox SET op_json = ? WHERE id = ?"));
+        update.addBindValue(QJsonDocument(op).toJson(QJsonDocument::Compact));
+        update.addBindValue(row.first);
+        if (!update.exec()) {
+            return false;
+        }
+    }
+    return true;
+}
+
+bool rewritePendingOutboxProductIds(app::data::Database& db,
+                                    const QHash<int, int>& idMap)
+{
+    if (idMap.isEmpty()) {
+        return true;
+    }
+
+    QVector<QPair<int, QByteArray>> rows;
+    {
+        QSqlQuery select(db.handle());
+        if (!select.exec(QStringLiteral(
+                "SELECT id, op_json FROM sync_outbox WHERE status = 'pending'"))) {
+            return false;
+        }
+        while (select.next()) {
+            rows.append(qMakePair(select.value(0).toInt(), select.value(1).toByteArray()));
+        }
+    }
+
+    for (const auto& row : rows) {
+        const QJsonDocument doc = QJsonDocument::fromJson(row.second);
+        if (!doc.isObject()) {
+            continue;
+        }
+        QJsonObject op = doc.object();
+        QJsonArray items = op.value(QStringLiteral("items")).toArray();
+        bool changed = false;
+        for (int i = 0; i < items.size(); ++i) {
+            QJsonObject item = items.at(i).toObject();
+            const int productId = item.value(QStringLiteral("productId")).toInt();
+            const auto mapped = idMap.constFind(productId);
+            if (mapped != idMap.constEnd() && mapped.value() > 0) {
+                item.insert(QStringLiteral("productId"), mapped.value());
+                items[i] = item;
+                changed = true;
+            }
+        }
+        if (!changed) {
+            continue;
+        }
+        op.insert(QStringLiteral("items"), items);
+        QSqlQuery update(db.handle());
+        update.prepare(QStringLiteral(
+            "UPDATE sync_outbox SET op_json = ? WHERE id = ?"));
+        update.addBindValue(QJsonDocument(op).toJson(QJsonDocument::Compact));
+        update.addBindValue(row.first);
+        if (!update.exec()) {
+            return false;
+        }
+    }
+    return true;
+}
+
 } // namespace
 
 AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
@@ -213,6 +587,7 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
     refreshLocalSales();
     refreshSupplierInvoices();
     refreshOccasions();
+    refreshCustomers();
 
     // A drained queue is always safe to retry: the server's applied_ops journal
     // makes the same opId idempotent. Anything that was pending when the app was
@@ -229,11 +604,75 @@ AndroidBackend::AndroidBackend(app::data::Database& db, QObject* parent)
                     });
         }
     }
+
+    // syncNow() pushes products first. Continuing from the finished signal is
+    // what keeps a queued sale of a phone-created product from reaching the PC
+    // before that product's negative id has been remapped.
+    connect(this, &AndroidBackend::productSyncFinished, this, [this](bool ok) {
+        if (m_syncNowPending) {
+            m_syncNowPending = false;
+            // Customers come before the outbox drain so a debt against a
+            // phone-created customer carries a PC id. If that push is still
+            // running, flushOutbox defers the debt via the negative-customer
+            // guard and customerSyncFinished retries it.
+            syncCustomers();
+            flushOutbox();
+            syncProducts();
+            syncOccasions();
+            return;
+        }
+        // A standalone sale saved before its product reached the PC waits for
+        // this remap. Once every queued line has a PC id, retry; a negative
+        // customer is handled by the customer push next.
+        if (ok) {
+            refreshPendingCount();
+            if (m_pendingCount > 0
+                && !hasPendingOpWithNegativeProductId(m_db)) {
+                scheduleFlush();
+            }
+        }
+    });
+
+    connect(this, &AndroidBackend::customerSyncFinished, this, [this](bool) {
+        // Even a failed pull must not hold up sales that do not depend on a
+        // customer. A debt still pointing at a negative customer keeps the
+        // queue parked until the next successful push.
+        refreshPendingCount();
+        if (m_pendingCount > 0
+            && !hasPendingOpWithNegativeCustomerId(m_db)) {
+            scheduleFlush();
+        }
+    });
+}
+
+AndroidBackend::~AndroidBackend()
+{
+    if (m_flushThread != nullptr) {
+        m_flushThread->wait();
+    }
 }
 
 QVariantList AndroidBackend::products() const
 {
     return m_cache;
+}
+
+int AndroidBackend::unsyncedProductCount() const
+{
+    QSet<int> dirty = readDirtyProductIds(m_db);
+    int count = 0;
+    const std::vector<app::core::Product> products =
+        app::data::ProductRepository(m_db).findAll(
+            app::data::ProductRepository::Visibility::All);
+    for (const app::core::Product& product : products) {
+        if (product.id < 0) {
+            ++count;
+            // A staged row is already counted; do not count its dirty marker
+            // again as a second, distinct product.
+            dirty.remove(product.id);
+        }
+    }
+    return count + dirty.size();
 }
 
 QString AndroidBackend::lastError() const
@@ -311,6 +750,13 @@ void AndroidBackend::loadStoredConnection()
     if (m_deviceName.trimmed().isEmpty()) {
         m_deviceName = kDefaultDeviceName;
     }
+    m_printerAddress = settings.value(kPrinterAddressSetting).value_or(QString());
+    m_printerName = settings.value(kPrinterNameSetting).value_or(QString());
+    if (m_printerName.trimmed().isEmpty()) {
+        m_printerName = m_printerAddress;
+    }
+    m_customerBalanceBase.clear();
+    readCustomerBalances(m_db, m_customerBalanceBase);
 }
 
 QString AndroidBackend::appVersion() const
@@ -369,54 +815,119 @@ void AndroidBackend::flushOutbox()
         return;
     }
 
+    // A sale of a phone-created product, or a debt against a phone-created
+    // customer, carries a negative id until the relevant push remaps it. Push
+    // first and leave the queue untouched; the finished handlers retry once the
+    // payload is safe.
+    const bool negativeProducts = hasPendingOpWithNegativeProductId(m_db);
+    const bool negativeCustomers = hasPendingOpWithNegativeCustomerId(m_db);
+    if (m_productSyncRunning || m_customerSyncRunning) {
+        // One push at a time: the running push's finished handler will retry
+        // this drain. Products go first because a debt line can reference a
+        // phone-created product as well as a phone-created customer.
+        return;
+    }
+    if (negativeProducts) {
+        emit syncStatusChanged(QStringLiteral("Sale pending: syncing products first"));
+        syncProductsToPc();
+        return;
+    }
+    if (negativeCustomers) {
+        emit syncStatusChanged(QStringLiteral("Sale pending: syncing customers first"));
+        syncCustomers();
+        return;
+    }
+
     setSyncing(true);
-    int permanentFailed = 0;
-    QString lastRejection;
 
-    // One batch at a time, never more than SyncClient's 50-op ceiling. A batch
-    // that makes no progress stops the loop so a dead LAN does not spin here.
-    app::network::SyncCoordinator coordinator(m_db, endpoint, m_syncKey.toUtf8());
-    for (int round = 0; round < 20; ++round) {
-        const int before = coordinator.pendingCount();
-        if (before == 0) {
-            break;
-        }
-        const app::network::SyncDrainResult result = coordinator.drainOnce();
-        refreshPendingCount();
-        if (!result.attempted) {
-            break;
-        }
-        permanentFailed += result.permanentFailed;
-        if (result.permanentFailed > 0 && !result.message.isEmpty()) {
-            lastRejection = result.message;
-        }
-        if (!result.delivered
-            || result.errorClass == app::network::SyncErrorClass::Network
-            || result.errorClass == app::network::SyncErrorClass::Retry
-            || result.keptPending > 0) {
-            const QString reason = result.message.isEmpty()
-                                       ? QStringLiteral("network unavailable")
-                                       : result.message;
-            setLastError(reason);
-            emit syncStatusChanged(QStringLiteral("Sale pending: %1").arg(reason));
-            break;
-        }
-        if (coordinator.pendingCount() >= before) {
-            break;
-        }
-    }
+    // Draining is blocking (SyncClient waits on a reply), so it must not run on
+    // the GUI thread: a paused or malicious PC would freeze QML inside the
+    // nested event loop. The worker opens its own connection to the same device
+    // database, which is what makes cross-thread SQLite use legal.
+    const QString databasePath = m_db.filePath();
+    const QByteArray hmacKey = m_syncKey.toUtf8();
+    auto outcome = std::make_shared<FlushOutcome>();
 
-    setSyncing(false);
-    refreshPendingCount();
-    if (permanentFailed > 0) {
-        setLastError(lastRejection.isEmpty()
-                         ? QStringLiteral("the server rejected a sale")
-                         : lastRejection);
-        emit syncStatusChanged(QStringLiteral("Sale rejected: %1").arg(m_lastError));
-    } else if (m_pendingCount == 0) {
-        setLastError(QString());
-        emit syncStatusChanged(QStringLiteral("Sales synced."));
-    }
+    QThread* thread = QThread::create(
+        [databasePath, endpoint, hmacKey, outcome]() {
+            try {
+                app::data::Database workerDb(databasePath,
+                                             app::data::DatabaseMode::Device);
+                app::network::SyncCoordinator coordinator(workerDb, endpoint,
+                                                          hmacKey);
+                // One batch at a time, never more than SyncClient's 50-op
+                // ceiling. A batch that makes no progress stops the loop so a
+                // dead LAN does not spin here.
+                for (int round = 0; round < 20; ++round) {
+                    const int before = coordinator.pendingCount();
+                    if (before == 0) {
+                        break;
+                    }
+                    const app::network::SyncDrainResult result =
+                        coordinator.drainOnce();
+                    outcome->attempted = true;
+                    if (!result.attempted) {
+                        break;
+                    }
+                    outcome->permanentFailed += result.permanentFailed;
+                    if (result.permanentFailed > 0 && !result.message.isEmpty()) {
+                        outcome->lastRejection = result.message;
+                    }
+                    if (!result.delivered
+                        || result.errorClass
+                               == app::network::SyncErrorClass::Network
+                        || result.errorClass
+                               == app::network::SyncErrorClass::Retry
+                        || result.keptPending > 0) {
+                        outcome->stopped = true;
+                        outcome->stopMessage =
+                            result.message.isEmpty()
+                                ? QStringLiteral("network unavailable")
+                                : result.message;
+                        break;
+                    }
+                    if (coordinator.pendingCount() >= before) {
+                        break;
+                    }
+                }
+            } catch (const std::exception& error) {
+                outcome->error = QString::fromUtf8(error.what());
+            }
+        });
+
+    m_flushThread = thread;
+    thread->setParent(this);
+    connect(thread, &QThread::finished, this,
+            [this, thread, outcome]() {
+                m_flushThread = nullptr;
+                thread->deleteLater();
+
+                if (!outcome->error.isEmpty()) {
+                    setLastError(outcome->error);
+                    emit syncStatusChanged(
+                        QStringLiteral("Sale pending: %1").arg(outcome->error));
+                }
+                if (outcome->stopped) {
+                    setLastError(outcome->stopMessage);
+                    emit syncStatusChanged(QStringLiteral("Sale pending: %1")
+                                               .arg(outcome->stopMessage));
+                }
+
+                refreshPendingCount();
+                if (outcome->permanentFailed > 0) {
+                    setLastError(outcome->lastRejection.isEmpty()
+                                     ? QStringLiteral("the server rejected a sale")
+                                     : outcome->lastRejection);
+                    emit syncStatusChanged(
+                        QStringLiteral("Sale rejected: %1").arg(m_lastError));
+                } else if (outcome->error.isEmpty() && !outcome->stopped
+                           && m_pendingCount == 0) {
+                    setLastError(QString());
+                    emit syncStatusChanged(QStringLiteral("Sales synced."));
+                }
+                setSyncing(false);
+            });
+    thread->start();
 }
 
 void AndroidBackend::refresh()
@@ -467,6 +978,8 @@ void AndroidBackend::refresh()
         row.insert(QStringLiteral("name"), product.name);
         row.insert(QStringLiteral("salePriceCents"),
                    QVariant::fromValue(static_cast<qlonglong>(product.salePriceCents)));
+        row.insert(QStringLiteral("costPriceCents"),
+                   QVariant::fromValue(static_cast<qlonglong>(product.costPriceCents)));
         row.insert(QStringLiteral("effectivePriceCents"),
                    QVariant::fromValue(static_cast<qlonglong>(effectiveCents)));
         row.insert(QStringLiteral("hasOffer"), hasOffer);
@@ -475,11 +988,102 @@ void AndroidBackend::refresh()
         row.insert(QStringLiteral("quantity"),
                    QVariant::fromValue(static_cast<qlonglong>(product.quantity)));
         row.insert(QStringLiteral("soldByWeight"), product.soldByWeight);
+        row.insert(QStringLiteral("unit"), product.unit);
+        row.insert(QStringLiteral("packageSize"), product.packageSize);
+        row.insert(QStringLiteral("active"), product.active);
+        row.insert(QStringLiteral("packageName"), product.packageName);
+        row.insert(QStringLiteral("piecesPerPackage"), product.piecesPerPackage);
+        row.insert(QStringLiteral("packageBarcode"), product.packageBarcode);
+        row.insert(QStringLiteral("packageCostCents"),
+                   QVariant::fromValue(static_cast<qlonglong>(product.packageCostCents)));
+        row.insert(QStringLiteral("isQuickItem"), product.isQuickItem);
+        row.insert(QStringLiteral("restockDays"), product.restockDays);
+        row.insert(QStringLiteral("lastRestockedAt"), product.lastRestockedAt);
         rows.append(row);
     }
 
     m_cache = rows;
     emit productsChanged();
+}
+
+bool AndroidBackend::saveProduct(const QVariantMap& productData)
+{
+    setLastError(QString());
+    app::core::Product product = productFromMap(productData);
+    if (product.name.isEmpty()) {
+        setLastError(QStringLiteral("product name is required"));
+        return false;
+    }
+
+    app::data::ProductRepository repo(m_db);
+    const int requestedId = product.id;
+    if (requestedId == 0) {
+        product.id = 0;
+        const long long opening = qMax<long long>(0, product.quantity);
+        const int newId = repo.insertWithNegativeId(product);
+        if (newId == 0) {
+            setLastError(m_db.lastError().isEmpty() ? QStringLiteral("product insert failed")
+                                                    : m_db.lastError());
+            return false;
+        }
+        if (opening > 0) {
+            repo.adjustStock(newId, opening, QStringLiteral("opening"));
+            if (!m_db.lastError().isEmpty()) {
+                setLastError(m_db.lastError());
+                return false;
+            }
+        }
+        markProductDirty(m_db, newId);
+        refresh();
+        return true;
+    }
+
+    const auto current = repo.findById(requestedId);
+    if (!current.has_value()) {
+        setLastError(QStringLiteral("product %1 is not on this phone").arg(requestedId));
+        return false;
+    }
+    product.id = requestedId;
+    if (!repo.update(product)) {
+        setLastError(m_db.lastError().isEmpty() ? QStringLiteral("product update failed")
+                                                : m_db.lastError());
+        return false;
+    }
+    if (productData.contains(QStringLiteral("quantity"))) {
+        const long long delta = product.quantity - current->quantity;
+        if (delta != 0) {
+            repo.adjustStock(requestedId, delta, QStringLiteral("product edit"));
+            if (!m_db.lastError().isEmpty()) {
+                setLastError(m_db.lastError());
+                return false;
+            }
+        }
+    }
+    markProductDirty(m_db, requestedId);
+    refresh();
+    return true;
+}
+
+bool AndroidBackend::adjustStock(int productId, long long delta, const QString& reason)
+{
+    setLastError(QString());
+    app::data::ProductRepository repo(m_db);
+    if (!repo.findById(productId).has_value()) {
+        setLastError(QStringLiteral("product %1 is not on this phone").arg(productId));
+        return false;
+    }
+    if (delta == 0) {
+        return true;
+    }
+    repo.adjustStock(productId, delta,
+                     reason.trimmed().isEmpty() ? QStringLiteral("phone stock") : reason);
+    if (!m_db.lastError().isEmpty()) {
+        setLastError(m_db.lastError());
+        return false;
+    }
+    markProductDirty(m_db, productId);
+    refresh();
+    return true;
 }
 
 void AndroidBackend::refreshLocalSales()
@@ -551,8 +1155,8 @@ void AndroidBackend::fetchStoreSales(const QString& fromDate, const QString& toD
 
     // The PC authenticates the read with HMAC over the effective day range, so
     // a captured request cannot be replayed against a different window.
-    const QByteArray signature = app::network::SyncProtocol::hmacSha256(
-        (fromStr + QLatin1Char('|') + toStr).toUtf8(), m_syncKey.toUtf8());
+    const QByteArray signaturePrefix =
+        (fromStr + QLatin1Char('|') + toStr + QLatin1Char('|')).toUtf8();
 
     QUrl url(normalizedBase(m_serverUrl) + QStringLiteral("/api/sales"));
     QUrlQuery query;
@@ -565,7 +1169,8 @@ void AndroidBackend::fetchStoreSales(const QString& fromDate, const QString& toD
 
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QNetworkRequest request(url);
-    request.setRawHeader("X-Mahali-Signature", signature.toHex());
+    request.setTransferTimeout(kNetworkTimeoutMs);
+    signGetRequest(request, signaturePrefix, m_syncKey.toUtf8());
     QNetworkReply* reply = manager->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, manager]() {
         reply->deleteLater();
@@ -583,7 +1188,12 @@ void AndroidBackend::fetchStoreSales(const QString& fromDate, const QString& toD
             setLastError(QStringLiteral("HTTP %1").arg(status));
             return;
         }
-        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        QByteArray responseBody;
+        if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+            setLastError(QStringLiteral("invalid server response signature"));
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
         if (!doc.isObject()) {
             setLastError(QStringLiteral("invalid response"));
             return;
@@ -831,6 +1441,7 @@ void AndroidBackend::uploadSupplierInvoice(const QString& uuid)
 
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QNetworkRequest request(supplierInvoiceEndpoint(m_serverUrl));
+    request.setTransferTimeout(kNetworkTimeoutMs);
     request.setRawHeader("X-Mahali-Signature", signature.toHex());
     request.setHeader(QNetworkRequest::ContentTypeHeader,
                       QStringLiteral("application/json"));
@@ -843,6 +1454,18 @@ void AndroidBackend::uploadSupplierInvoice(const QString& uuid)
                 const int status =
                     reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
                 if (status >= 200 && status < 300) {
+                    QByteArray responseBody;
+                    if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+                        invoices.updateStatus(uuid, QStringLiteral("pending"));
+                        refreshSupplierInvoices();
+                        setLastError(
+                            QStringLiteral("invalid server response signature"));
+                        emit syncStatusChanged(
+                            QStringLiteral("Facture en attente du PC"));
+                        emit supplierInvoiceUploadFinished(
+                            uuid, QStringLiteral("pending"));
+                        return;
+                    }
                     invoices.updateStatus(uuid, QStringLiteral("uploaded"));
                     refreshSupplierInvoices();
                     setLastError(QString());
@@ -904,6 +1527,369 @@ void AndroidBackend::requestCameraPermission()
 #else
     emit cameraPermissionGranted(true);
 #endif
+}
+
+bool AndroidBackend::printerConnected() const
+{
+#ifdef Q_OS_ANDROID
+    return m_printerSocket != nullptr
+        && m_printerSocket->state() == QBluetoothSocket::SocketState::ConnectedState;
+#else
+    return false;
+#endif
+}
+
+void AndroidBackend::setPrinterStatus(const QString& status)
+{
+    if (m_printerStatus == status) {
+        return;
+    }
+    m_printerStatus = status;
+    emit printerStatusChanged(m_printerStatus);
+}
+
+void AndroidBackend::requestBluetoothPermission(std::function<void()> onGranted)
+{
+#if defined(Q_OS_ANDROID) && QT_VERSION >= QT_VERSION_CHECK(6, 5, 0)
+    QCoreApplication* application = QCoreApplication::instance();
+    if (application == nullptr) {
+        setPrinterStatus(QStringLiteral("Bluetooth indisponible"));
+        return;
+    }
+    const QBluetoothPermission permission;
+    if (application->checkPermission(permission) == Qt::PermissionStatus::Granted) {
+        onGranted();
+        return;
+    }
+    application->requestPermission(
+        permission, this, [this, onGranted](const QPermission& result) {
+            if (result.status() != Qt::PermissionStatus::Granted) {
+                setPrinterStatus(QStringLiteral("Permission Bluetooth refusée"));
+                emit printersFound(QVariantList{});
+                return;
+            }
+            onGranted();
+        });
+#else
+    Q_UNUSED(onGranted);
+    setPrinterStatus(
+        QStringLiteral("Impression Bluetooth disponible uniquement sur Android"));
+    emit printersFound(QVariantList{});
+#endif
+}
+
+void AndroidBackend::scanPrinters()
+{
+    requestBluetoothPermission([this]() { startPrinterScan(); });
+}
+
+void AndroidBackend::startPrinterScan()
+{
+#ifdef Q_OS_ANDROID
+    QBluetoothLocalDevice local;
+    if (!local.isValid()) {
+        m_foundPrinters.clear();
+        emit foundPrintersChanged();
+        emit printersFound(m_foundPrinters);
+        setPrinterStatus(QStringLiteral("Aucun adaptateur Bluetooth"));
+        return;
+    }
+    if (local.hostMode() == QBluetoothLocalDevice::HostPoweredOff) {
+        m_foundPrinters.clear();
+        emit foundPrintersChanged();
+        emit printersFound(m_foundPrinters);
+        setPrinterStatus(
+            QStringLiteral("Activez le Bluetooth pour rechercher une imprimante"));
+        return;
+    }
+
+    m_foundPrinters.clear();
+    // Devices already connected to this phone are the ones most likely to be
+    // the shop's printer, so they are listed immediately while the scan runs.
+    for (const QBluetoothAddress& address : local.connectedDevices()) {
+        addFoundPrinter(address.toString(), QString());
+    }
+    emit foundPrintersChanged();
+    emit printersFound(m_foundPrinters);
+
+    if (m_discoveryAgent == nullptr) {
+        m_discoveryAgent = new QBluetoothDeviceDiscoveryAgent(this);
+        connect(m_discoveryAgent, &QBluetoothDeviceDiscoveryAgent::deviceDiscovered,
+                this, [this](const QBluetoothDeviceInfo& info) {
+                    addFoundPrinter(info.address().toString(), info.name());
+                });
+        connect(m_discoveryAgent, &QBluetoothDeviceDiscoveryAgent::finished, this,
+                [this]() {
+                    emit foundPrintersChanged();
+                    emit printersFound(m_foundPrinters);
+                    setPrinterStatus(
+                        m_foundPrinters.isEmpty()
+                            ? QStringLiteral("Aucune imprimante trouvée. Vérifiez qu'elle est allumée et appairée.")
+                            : QStringLiteral("Recherche terminée"));
+                });
+        connect(m_discoveryAgent, &QBluetoothDeviceDiscoveryAgent::errorOccurred,
+                this, [this](QBluetoothDeviceDiscoveryAgent::Error) {
+                    setPrinterStatus(QStringLiteral("Recherche Bluetooth échouée: %1")
+                                         .arg(m_discoveryAgent != nullptr
+                                                  ? m_discoveryAgent->errorString()
+                                                  : QStringLiteral("inconnue")));
+                });
+    }
+    if (m_discoveryAgent->isActive()) {
+        m_discoveryAgent->stop();
+    }
+    setPrinterStatus(QStringLiteral("Recherche d'imprimantes…"));
+    m_discoveryAgent->start(QBluetoothDeviceDiscoveryAgent::ClassicMethod);
+#else
+    setPrinterStatus(
+        QStringLiteral("Impression Bluetooth disponible uniquement sur Android"));
+    emit printersFound(QVariantList{});
+#endif
+}
+
+void AndroidBackend::addFoundPrinter(const QString& address, const QString& name)
+{
+    if (address.trimmed().isEmpty()) {
+        return;
+    }
+    const QString displayName = name.trimmed().isEmpty() ? address : name.trimmed();
+    for (int i = 0; i < m_foundPrinters.size(); ++i) {
+        QVariantMap existing = m_foundPrinters.at(i).toMap();
+        if (existing.value(QStringLiteral("address")).toString() != address) {
+            continue;
+        }
+        // Discovery often reports a paired device first by address and then
+        // again with its advertised name; upgrade the row instead of duplicating.
+        if (existing.value(QStringLiteral("name")).toString() == address
+            && displayName != address) {
+            existing.insert(QStringLiteral("name"), displayName);
+            m_foundPrinters[i] = existing;
+            emit foundPrintersChanged();
+            emit printersFound(m_foundPrinters);
+        }
+        return;
+    }
+    QVariantMap printer;
+    printer.insert(QStringLiteral("name"), displayName);
+    printer.insert(QStringLiteral("address"), address);
+    m_foundPrinters.append(printer);
+    emit foundPrintersChanged();
+    emit printersFound(m_foundPrinters);
+}
+
+void AndroidBackend::connectToPrinter(const QString& address)
+{
+    const QString trimmed = address.trimmed();
+    if (trimmed.isEmpty()) {
+        setPrinterStatus(QStringLiteral("Adresse d'imprimante invalide"));
+        return;
+    }
+    requestBluetoothPermission(
+        [this, trimmed]() { connectToPrinterNow(trimmed); });
+}
+
+void AndroidBackend::connectToPrinterNow(const QString& address)
+{
+#ifdef Q_OS_ANDROID
+    const QBluetoothAddress bluetoothAddress(address);
+    if (bluetoothAddress.isNull()) {
+        setPrinterStatus(QStringLiteral("Adresse Bluetooth invalide"));
+        return;
+    }
+    ensurePrinterSocket();
+    if (m_printerSocket == nullptr) {
+        setPrinterStatus(QStringLiteral("Impossible de créer le socket Bluetooth"));
+        return;
+    }
+    if (m_printerSocket->state() != QBluetoothSocket::SocketState::UnconnectedState) {
+        m_printerSocket->abort();
+    }
+
+    m_printerAddress = address;
+    QString name = address;
+    for (const QVariant& value : m_foundPrinters) {
+        const QVariantMap printer = value.toMap();
+        if (printer.value(QStringLiteral("address")).toString() == address) {
+            name = printer.value(QStringLiteral("name")).toString();
+            break;
+        }
+    }
+    m_printerName = name;
+    emit printerChanged();
+    setPrinterStatus(QStringLiteral("Connexion à %1…").arg(name));
+    m_printerSocket->connectToService(
+        bluetoothAddress,
+        QBluetoothUuid(QStringLiteral(
+            "00001101-0000-1000-8000-00805F9B34FB")));
+#else
+    Q_UNUSED(address);
+    setPrinterStatus(
+        QStringLiteral("Impression Bluetooth disponible uniquement sur Android"));
+#endif
+}
+
+void AndroidBackend::ensurePrinterSocket()
+{
+#ifdef Q_OS_ANDROID
+    if (m_printerSocket != nullptr) {
+        return;
+    }
+    m_printerSocket =
+        new QBluetoothSocket(QBluetoothServiceInfo::RfcommProtocol, this);
+    connect(m_printerSocket, &QBluetoothSocket::connected, this, [this]() {
+        app::data::SettingRepository settings(m_db);
+        settings.set(kPrinterAddressSetting, m_printerAddress);
+        settings.set(kPrinterNameSetting, m_printerName);
+        emit printerChanged();
+        setPrinterStatus(QStringLiteral("Imprimante connectée"));
+        if (!m_pendingReceipt.isEmpty()) {
+            writePendingReceipt();
+        }
+    });
+    connect(m_printerSocket, &QBluetoothSocket::disconnected, this, [this]() {
+        emit printerChanged();
+        if (m_printing) {
+            m_printing = false;
+            setPrinterStatus(QStringLiteral("Connexion à l'imprimante perdue"));
+        } else {
+            setPrinterStatus(QStringLiteral("Imprimante déconnectée"));
+        }
+    });
+    connect(m_printerSocket, &QBluetoothSocket::errorOccurred, this,
+            [this](QBluetoothSocket::SocketError) {
+                m_printing = false;
+                m_pendingReceipt.clear();
+                emit printerChanged();
+                setPrinterStatus(QStringLiteral("Erreur imprimante: %1")
+                                     .arg(m_printerSocket != nullptr
+                                              ? m_printerSocket->errorString()
+                                              : QStringLiteral("inconnue")));
+            });
+    connect(m_printerSocket, &QBluetoothSocket::bytesWritten, this,
+            [this](qint64) {
+                if (m_printing && m_printerSocket != nullptr
+                    && m_printerSocket->bytesToWrite() == 0) {
+                    m_printing = false;
+                    setPrinterStatus(QStringLiteral("Ticket imprimé"));
+                }
+            });
+#endif
+}
+
+void AndroidBackend::printReceipt(int saleId)
+{
+    if (saleId <= 0) {
+        setPrinterStatus(QStringLiteral("Ticket introuvable"));
+        return;
+    }
+    const std::optional<app::core::Sale> sale =
+        app::data::SaleRepository(m_db).findById(saleId);
+    if (!sale.has_value()) {
+        setPrinterStatus(QStringLiteral("Ticket introuvable"));
+        return;
+    }
+
+    QVector<app::android::ReceiptLine> lines;
+    app::data::ProductRepository products(m_db);
+    for (const app::core::SaleItem& item :
+         app::data::SaleItemRepository(m_db).findBySaleId(saleId)) {
+        const std::optional<app::core::Product> product =
+            products.findById(item.productId);
+        app::android::ReceiptLine line;
+        line.name = product.has_value()
+                        ? product->name
+                        : QStringLiteral("Article #%1").arg(item.productId);
+        line.quantity = item.quantity;
+        line.unitPriceCents = item.unitPriceCents;
+        line.unitKind = item.unitKind;
+        line.lineTotalCents =
+            item.unitKind == QLatin1String("weight")
+                ? item.unitPriceCents * item.quantity / 1000
+                : item.unitPriceCents * item.quantity;
+        lines.append(line);
+    }
+
+    m_pendingReceipt = app::android::formatEscPosReceipt(
+        sale->receiptNumber, sale->createdAt, lines, sale->totalCents,
+        QStringLiteral("Merci de votre visite"));
+    m_pendingPrintSaleId = saleId;
+
+#ifdef Q_OS_ANDROID
+    if (m_printerAddress.trimmed().isEmpty()) {
+        m_pendingReceipt.clear();
+        m_pendingPrintSaleId = 0;
+        setPrinterStatus(QStringLiteral(
+            "Aucune imprimante configurée. Choisissez-en une dans Réglages."));
+        return;
+    }
+    if (printerConnected()) {
+        writePendingReceipt();
+    } else {
+        setPrinterStatus(QStringLiteral("Connexion à l'imprimante…"));
+        // Goes through the public method so a restarted app re-requests the
+        // Android 12 Bluetooth permission before touching the socket.
+        connectToPrinter(m_printerAddress);
+    }
+#else
+    m_pendingReceipt.clear();
+    m_pendingPrintSaleId = 0;
+    setPrinterStatus(
+        QStringLiteral("Impression Bluetooth disponible uniquement sur Android"));
+#endif
+}
+
+void AndroidBackend::writePendingReceipt()
+{
+#ifdef Q_OS_ANDROID
+    if (m_printerSocket == nullptr
+        || m_printerSocket->state() != QBluetoothSocket::SocketState::ConnectedState
+        || m_pendingReceipt.isEmpty()) {
+        return;
+    }
+    const QByteArray payload = m_pendingReceipt;
+    m_pendingReceipt.clear();
+    m_printing = true;
+    setPrinterStatus(QStringLiteral("Impression en cours…"));
+
+    qint64 offset = 0;
+    while (offset < payload.size()) {
+        const qint64 written = m_printerSocket->write(
+            payload.constData() + offset, payload.size() - offset);
+        if (written <= 0) {
+            m_printing = false;
+            setPrinterStatus(QStringLiteral("Échec de l'impression: %1")
+                                 .arg(m_printerSocket->errorString()));
+            return;
+        }
+        offset += written;
+    }
+    m_pendingPrintSaleId = 0;
+
+    // Safety net: bytesWritten normally arrives once the RFCOMM buffer drains.
+    // If the platform reports no further writes, do not leave the UI saying
+    // "Impression en cours…" forever.
+    QTimer::singleShot(3000, this, [this]() {
+        if (m_printing && m_printerSocket != nullptr
+            && m_printerSocket->bytesToWrite() == 0) {
+            m_printing = false;
+            setPrinterStatus(QStringLiteral("Ticket imprimé"));
+        }
+    });
+#endif
+}
+
+void AndroidBackend::disconnectPrinter()
+{
+#ifdef Q_OS_ANDROID
+    if (m_printerSocket != nullptr
+        && m_printerSocket->state() != QBluetoothSocket::SocketState::UnconnectedState) {
+        m_printerSocket->disconnectFromService();
+    }
+#endif
+    m_pendingReceipt.clear();
+    m_pendingPrintSaleId = 0;
+    m_printing = false;
+    setPrinterStatus(QStringLiteral("Imprimante déconnectée"));
 }
 
 void AndroidBackend::refreshOccasions()
@@ -991,7 +1977,8 @@ void AndroidBackend::syncOccasions()
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QUrl url(normalizedBase(m_serverUrl) + QStringLiteral("/api/occasions"));
     QNetworkRequest request(url);
-    request.setRawHeader("X-Mahali-Key", m_syncKey.toUtf8());
+    request.setTransferTimeout(kNetworkTimeoutMs);
+    signGetRequest(request, QByteArray(), m_syncKey.toUtf8());
     QNetworkReply* reply = manager->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, manager]() {
         reply->deleteLater();
@@ -1003,7 +1990,14 @@ void AndroidBackend::syncOccasions()
         if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
             return;
         }
-        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        QByteArray responseBody;
+        if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+            setLastError(QStringLiteral("invalid server response signature"));
+            emit syncStatusChanged(
+                QStringLiteral("Occasion sync failed: invalid server response signature"));
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
         if (!doc.isObject()) {
             return;
         }
@@ -1361,6 +2355,7 @@ void AndroidBackend::pushOccasions()
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QUrl url(normalizedBase(m_serverUrl) + QStringLiteral("/api/occasions/sync"));
     QNetworkRequest request(url);
+    request.setTransferTimeout(kNetworkTimeoutMs);
     request.setRawHeader("X-Mahali-Signature", signature.toHex());
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     QNetworkReply* reply = manager->post(request, body);
@@ -1378,7 +2373,14 @@ void AndroidBackend::pushOccasions()
                                       .toInt()));
             return;
         }
-        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        QByteArray responseBody;
+        if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+            setLastError(QStringLiteral("invalid server response signature"));
+            emit syncStatusChanged(
+                QStringLiteral("Occasion sync failed: invalid server response signature"));
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
         if (!doc.isObject() || !doc.object().value(QStringLiteral("ok")).toBool()) {
             setLastError(QStringLiteral("occasion push rejected"));
             return;
@@ -1491,6 +2493,7 @@ void AndroidBackend::testConnection()
 
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QNetworkRequest request(url);
+    request.setTransferTimeout(kNetworkTimeoutMs);
     QNetworkReply* reply = manager->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, manager, finish]() {
         reply->deleteLater();
@@ -1505,15 +2508,587 @@ void AndroidBackend::testConnection()
             finish(false, QStringLiteral("HTTP %1").arg(status));
             return;
         }
+        QByteArray responseBody;
+        if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+            finish(false, QStringLiteral("invalid server response signature"));
+            return;
+        }
         finish(true, QStringLiteral("متصل ✓"));
+    });
+}
+
+void AndroidBackend::refreshCustomers()
+{
+    QVariantList rows;
+    app::data::CustomerRepository repo(m_db);
+    for (const app::core::Customer& customer : repo.findAll()) {
+        QVariantMap row;
+        row.insert(QStringLiteral("id"), customer.id);
+        row.insert(QStringLiteral("name"), customer.name);
+        row.insert(QStringLiteral("phone"), customer.phone);
+        row.insert(QStringLiteral("openingBalanceCents"),
+                   static_cast<qlonglong>(customer.openingBalanceCents));
+        const long long balance = m_customerBalanceBase.contains(customer.id)
+                                      ? m_customerBalanceBase.value(customer.id)
+                                      : repo.balanceCentsFor(customer.id).value_or(0);
+        row.insert(QStringLiteral("balanceCents"), static_cast<qlonglong>(balance));
+        row.insert(QStringLiteral("active"), customer.active);
+        rows.append(row);
+    }
+    m_customers = rows;
+    emit customersChanged();
+}
+
+bool AndroidBackend::saveCustomer(const QVariantMap& customerData)
+{
+    setLastError(QString());
+    app::core::Customer customer;
+    customer.id = customerData.value(QStringLiteral("id")).toInt();
+    customer.name = customerData.value(QStringLiteral("name")).toString().trimmed();
+    customer.phone = customerData.value(QStringLiteral("phone")).toString().trimmed();
+    customer.openingBalanceCents =
+        customerData.value(QStringLiteral("openingBalanceCents")).toLongLong();
+    customer.active = customerData.value(QStringLiteral("active"), true).toBool();
+
+    if (customer.name.isEmpty()) {
+        setLastError(QStringLiteral("customer name is required"));
+        return false;
+    }
+
+    app::data::CustomerRepository repo(m_db);
+    if (customer.id == 0) {
+        if (repo.insertWithNegativeId(customer) == 0) {
+            setLastError(m_db.lastError().isEmpty() ? QStringLiteral("customer insert failed")
+                                                    : m_db.lastError());
+            return false;
+        }
+    } else {
+        if (!repo.findById(customer.id).has_value()) {
+            setLastError(QStringLiteral("customer %1 is not on this phone").arg(customer.id));
+            return false;
+        }
+        if (repo.save(customer) == 0) {
+            setLastError(m_db.lastError().isEmpty() ? QStringLiteral("customer update failed")
+                                                    : m_db.lastError());
+            return false;
+        }
+        if (customer.id > 0) {
+            markCustomerDirty(m_db, customer.id);
+        }
+    }
+
+    refreshCustomers();
+    return true;
+}
+
+bool AndroidBackend::sendDebtSale(const QVariantList& items, double totalAmount,
+                                  int customerId)
+{
+    setLastError(QString());
+    if (!std::isfinite(totalAmount)) {
+        emit syncStatusChanged(QStringLiteral("Debt save failed: invalid total"));
+        return false;
+    }
+    if (customerId == 0) {
+        emit syncStatusChanged(QStringLiteral("Debt save failed: customer is required"));
+        return false;
+    }
+    if (!app::data::CustomerRepository(m_db).findById(customerId).has_value()) {
+        emit syncStatusChanged(QStringLiteral("Debt save failed: unknown customer"));
+        return false;
+    }
+    if (items.isEmpty()) {
+        emit syncStatusChanged(QStringLiteral("Debt save failed: no items"));
+        return false;
+    }
+
+    QVector<app::core::SaleItem> saleItems;
+    saleItems.reserve(items.size());
+    for (const QVariant& value : items) {
+        const QVariantMap row = value.toMap();
+        app::core::SaleItem item;
+        item.productId = row.value(QStringLiteral("productId")).toInt();
+        if (item.productId == 0) {
+            item.productId = row.value(QStringLiteral("id")).toInt();
+        }
+        item.quantity = row.value(QStringLiteral("quantity")).toLongLong();
+        item.unitPriceCents = row.value(QStringLiteral("unitPriceCents")).toLongLong();
+        item.unitKind = row.value(QStringLiteral("unitKind")).toString();
+        item.piecesConsumed = row.value(QStringLiteral("piecesConsumed")).toLongLong();
+
+        // Negative ids are phone-local products/customers; the remap rewrites
+        // both the row and the queued debt before the PC sees it.
+        if (item.productId == 0 || item.quantity <= 0 || item.unitPriceCents < 0) {
+            emit syncStatusChanged(QStringLiteral("Debt save failed: invalid item"));
+            return false;
+        }
+        saleItems.append(item);
+    }
+
+    app::data::DeviceLedgerService ledger(m_db);
+    const app::data::DeviceOpResult saved =
+        ledger.recordCustomerDebt(customerId, saleItems, /*adjustmentCents=*/0);
+    if (!saved.ok) {
+        setLastError(saved.error);
+        emit syncStatusChanged(QStringLiteral("Debt save failed: %1").arg(saved.error));
+        return false;
+    }
+
+    if (m_customerBalanceBase.contains(customerId)) {
+        m_customerBalanceBase[customerId] += saved.totalCents;
+        writeCustomerBalances(m_db, m_customerBalanceBase);
+    }
+    refreshCustomers();
+    refreshPendingCount();
+    emit syncStatusChanged(QStringLiteral("Debt saved locally (#%1)").arg(saved.entityId));
+    scheduleFlush();
+    return true;
+}
+
+void AndroidBackend::syncCustomers()
+{
+    setLastError(QString());
+    if (m_customerSyncRunning) {
+        emit customerSyncFinished(false);
+        return;
+    }
+    const QString base = normalizedBase(m_serverUrl);
+    if (base.isEmpty() || m_syncKey.isEmpty()) {
+        setLastError(QStringLiteral("connection not configured"));
+        emit syncStatusChanged(
+            QStringLiteral("Customer sync failed: connection not configured"));
+        emit customerSyncFinished(false);
+        return;
+    }
+
+    m_customerSyncRunning = true;
+
+    const QSet<int> dirty = readDirtyCustomerIds(m_db);
+    QSet<int> sentIds;
+    QJsonArray payload;
+    app::data::CustomerRepository repo(m_db);
+    for (const app::core::Customer& customer : repo.findAll()) {
+        if (customer.id >= 0 && !dirty.contains(customer.id)) {
+            continue;
+        }
+        QJsonObject obj;
+        obj.insert(QStringLiteral("id"), customer.id);
+        obj.insert(QStringLiteral("name"), customer.name);
+        obj.insert(QStringLiteral("phone"), customer.phone);
+        obj.insert(QStringLiteral("openingBalanceCents"),
+                   static_cast<double>(customer.openingBalanceCents));
+        obj.insert(QStringLiteral("active"), customer.active);
+        payload.append(obj);
+        sentIds.insert(customer.id);
+    }
+
+    if (payload.isEmpty()) {
+        pullCustomers();
+        return;
+    }
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    const QUrl url(base + QStringLiteral("/api/customers/sync"));
+    const QByteArray body = QJsonDocument(payload).toJson(QJsonDocument::Compact);
+    QNetworkRequest request(url);
+    request.setTransferTimeout(kNetworkTimeoutMs);
+    request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
+    request.setRawHeader(
+        "X-Mahali-Signature",
+        app::network::SyncProtocol::hmacSha256(body, m_syncKey.toUtf8()).toHex());
+    QNetworkReply* reply = manager->post(request, body);
+
+    const auto fail = [this](const QString& message) {
+        setLastError(message);
+        m_customerSyncRunning = false;
+        emit syncStatusChanged(
+            QStringLiteral("Customer sync failed: %1").arg(message));
+        emit customerSyncFinished(false);
+    };
+
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, manager, sentIds, fail]() {
+                reply->deleteLater();
+                manager->deleteLater();
+
+                if (reply->error() != QNetworkReply::NoError) {
+                    fail(reply->errorString());
+                    return;
+                }
+                if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()
+                    != 200) {
+                    fail(QStringLiteral("HTTP %1")
+                             .arg(reply->attribute(
+                                      QNetworkRequest::HttpStatusCodeAttribute)
+                                      .toInt()));
+                    return;
+                }
+
+                QByteArray responseBody;
+                if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+                    fail(QStringLiteral("invalid server response signature"));
+                    return;
+                }
+                const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
+                if (!doc.isObject()
+                    || !doc.object().value(QStringLiteral("ok")).toBool()) {
+                    fail(QStringLiteral("customer push rejected"));
+                    return;
+                }
+
+                const QJsonObject responseMap =
+                    doc.object().value(QStringLiteral("customerIdMap")).toObject();
+                QHash<int, int> idMap;
+                for (auto it = responseMap.begin(); it != responseMap.end(); ++it) {
+                    bool oldOk = false;
+                    const int oldId = it.key().toInt(&oldOk);
+                    const int newId = it.value().toInt();
+                    if (oldOk && newId > 0 && oldId != newId) {
+                        idMap.insert(oldId, newId);
+                    }
+                }
+
+                if (!m_db.beginWriteTransaction()) {
+                    fail(m_db.lastError());
+                    return;
+                }
+
+                app::data::CustomerRepository customerRepo(m_db);
+                for (auto it = idMap.begin(); it != idMap.end(); ++it) {
+                    if (!customerRepo.remapId(it.key(), it.value())) {
+                        const QString error =
+                            m_db.lastError().isEmpty()
+                                ? QStringLiteral("customer id remap failed")
+                                : m_db.lastError();
+                        m_db.rollback();
+                        fail(error);
+                        return;
+                    }
+                }
+
+                if (!rewritePendingOutboxCustomerIds(m_db, idMap)) {
+                    const QString error =
+                        m_db.lastError().isEmpty()
+                            ? QStringLiteral("debt queue remap failed")
+                            : m_db.lastError();
+                    m_db.rollback();
+                    fail(error);
+                    return;
+                }
+
+                QSet<int> remaining = readDirtyCustomerIds(m_db);
+                for (int sentId : sentIds) {
+                    remaining.remove(sentId);
+                    const auto mapped = idMap.constFind(sentId);
+                    if (mapped != idMap.constEnd()) {
+                        remaining.remove(mapped.value());
+                    }
+                }
+                writeDirtyCustomerIds(m_db, remaining);
+
+                if (!m_db.commit()) {
+                    const QString error = m_db.lastError();
+                    m_db.rollback();
+                    fail(error);
+                    return;
+                }
+
+                refreshCustomers();
+                pullCustomers();
+            });
+}
+
+void AndroidBackend::pullCustomers()
+{
+    const QString base = normalizedBase(m_serverUrl);
+    if (base.isEmpty() || m_syncKey.isEmpty()) {
+        setLastError(QStringLiteral("connection not configured"));
+        m_customerSyncRunning = false;
+        emit syncStatusChanged(
+            QStringLiteral("Customer sync failed: connection not configured"));
+        emit customerSyncFinished(false);
+        return;
+    }
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    const QUrl url(base + QStringLiteral("/api/customers"));
+    QNetworkRequest request(url);
+    request.setTransferTimeout(kNetworkTimeoutMs);
+    signGetRequest(request, QByteArray(), m_syncKey.toUtf8());
+    QNetworkReply* reply = manager->get(request);
+
+    const auto fail = [this](const QString& message) {
+        setLastError(message);
+        m_customerSyncRunning = false;
+        emit syncStatusChanged(
+            QStringLiteral("Customer sync failed: %1").arg(message));
+        emit customerSyncFinished(false);
+    };
+
+    connect(reply, &QNetworkReply::finished, this, [this, reply, manager, fail]() {
+        reply->deleteLater();
+        manager->deleteLater();
+
+        if (reply->error() != QNetworkReply::NoError) {
+            fail(reply->errorString());
+            return;
+        }
+        if (reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt() != 200) {
+            fail(QStringLiteral("HTTP %1")
+                     .arg(reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt()));
+            return;
+        }
+
+        QByteArray responseBody;
+        if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+            fail(QStringLiteral("invalid server response signature"));
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
+        QJsonArray customers;
+        if (doc.isArray()) {
+            customers = doc.array();
+        } else if (doc.isObject()
+                   && doc.object().value(QStringLiteral("customers")).isArray()) {
+            customers = doc.object().value(QStringLiteral("customers")).toArray();
+        } else {
+            fail(QStringLiteral("invalid customer response"));
+            return;
+        }
+
+        if (!m_db.beginWriteTransaction()) {
+            fail(m_db.lastError());
+            return;
+        }
+
+        const QSet<int> dirty = readDirtyCustomerIds(m_db);
+        app::data::CustomerRepository repo(m_db);
+        QHash<int, long long> balances;
+        for (const QJsonValue& value : customers) {
+            if (!value.isObject()) {
+                continue;
+            }
+            const QJsonObject obj = value.toObject();
+            const int id = obj.value(QStringLiteral("id")).toInt();
+            if (id <= 0 || dirty.contains(id)) {
+                continue;
+            }
+
+            app::core::Customer customer;
+            customer.id = id;
+            customer.name =
+                obj.value(QStringLiteral("name")).toString().trimmed();
+            customer.phone =
+                obj.value(QStringLiteral("phone")).toString().trimmed();
+            customer.openingBalanceCents =
+                obj.value(QStringLiteral("openingBalanceCents")).toVariant().toLongLong();
+            customer.active = obj.value(QStringLiteral("active")).toBool(true);
+            if (customer.name.isEmpty()) {
+                continue;
+            }
+
+            if (repo.findById(id).has_value()) {
+                if (repo.save(customer) == 0) {
+                    const QString error = m_db.lastError();
+                    m_db.rollback();
+                    fail(error);
+                    return;
+                }
+            } else if (repo.insertWithId(customer, id) == 0) {
+                const QString error = m_db.lastError();
+                m_db.rollback();
+                fail(error);
+                return;
+            }
+            balances.insert(
+                id, obj.value(QStringLiteral("balanceCents")).toVariant().toLongLong());
+        }
+
+        if (!m_db.commit()) {
+            const QString error = m_db.lastError();
+            m_db.rollback();
+            fail(error);
+            return;
+        }
+
+        m_customerBalanceBase = balances;
+        writeCustomerBalances(m_db, m_customerBalanceBase);
+        refreshCustomers();
+        m_customerSyncRunning = false;
+        setLastError(QString());
+        emit syncStatusChanged(
+            QStringLiteral("Customers synced from PC: %1.").arg(balances.size()));
+        emit customerSyncFinished(true);
     });
 }
 
 void AndroidBackend::syncNow()
 {
-    flushOutbox();
-    syncProducts();
-    syncOccasions();
+    if (m_syncNowPending) {
+        return;
+    }
+    m_syncNowPending = true;
+    // Push local product rows first; productSyncFinished continues with the
+    // outbox, the catalog pull and occasions.
+    syncProductsToPc();
+}
+
+void AndroidBackend::syncProductsToPc()
+{
+    setLastError(QString());
+    if (m_productSyncRunning) {
+        emit productSyncFinished(false);
+        return;
+    }
+
+    const QString base = normalizedBase(m_serverUrl);
+    if (base.isEmpty() || m_syncKey.isEmpty()) {
+        setLastError(QStringLiteral("connection not configured"));
+        emit syncStatusChanged(QStringLiteral("Product sync failed: connection not configured"));
+        emit productSyncFinished(false);
+        return;
+    }
+
+    const QSet<int> dirty = readDirtyProductIds(m_db);
+    const std::vector<app::core::Product> all =
+        app::data::ProductRepository(m_db).findAll(
+            app::data::ProductRepository::Visibility::All);
+    QJsonArray products;
+    QSet<int> sentIds;
+    for (const app::core::Product& product : all) {
+        if (product.id <= 0 || dirty.contains(product.id)) {
+            products.append(productToJson(product));
+            sentIds.insert(product.id);
+        }
+    }
+
+    if (products.isEmpty()) {
+        emit productSyncFinished(true);
+        return;
+    }
+
+    m_productSyncRunning = true;
+    const QByteArray body = QJsonDocument(products).toJson(QJsonDocument::Compact);
+    const QByteArray signature =
+        app::network::SyncProtocol::hmacSha256(body, m_syncKey.toUtf8());
+
+    QNetworkAccessManager* manager = new QNetworkAccessManager(this);
+    QUrl url(base + QStringLiteral("/api/products/sync"));
+    QNetworkRequest request(url);
+    request.setTransferTimeout(kNetworkTimeoutMs);
+    request.setRawHeader("X-Mahali-Signature", signature.toHex());
+    request.setHeader(QNetworkRequest::ContentTypeHeader,
+                      QStringLiteral("application/json"));
+    QNetworkReply* reply = manager->post(request, body);
+    connect(reply, &QNetworkReply::finished, this,
+            [this, reply, manager, sentIds]() {
+                reply->deleteLater();
+                manager->deleteLater();
+                m_productSyncRunning = false;
+
+                if (reply->error() != QNetworkReply::NoError) {
+                    setLastError(reply->errorString());
+                    emit syncStatusChanged(
+                        QStringLiteral("Product sync failed: %1").arg(m_lastError));
+                    emit productSyncFinished(false);
+                    return;
+                }
+                const int status =
+                    reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
+                if (status != 200) {
+                    setLastError(QStringLiteral("HTTP %1").arg(status));
+                    emit syncStatusChanged(
+                        QStringLiteral("Product sync failed: %1").arg(m_lastError));
+                    emit productSyncFinished(false);
+                    return;
+                }
+
+                QByteArray responseBody;
+                if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+                    setLastError(QStringLiteral("invalid server response signature"));
+                    emit syncStatusChanged(
+                        QStringLiteral("Product sync failed: invalid server response signature"));
+                    emit productSyncFinished(false);
+                    return;
+                }
+                const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
+                if (!doc.isObject() || !doc.object().value(QStringLiteral("ok")).toBool()) {
+                    setLastError(QStringLiteral("product sync rejected"));
+                    emit syncStatusChanged(QStringLiteral("Product sync failed"));
+                    emit productSyncFinished(false);
+                    return;
+                }
+
+                const QJsonObject responseMap =
+                    doc.object().value(QStringLiteral("productIdMap")).toObject();
+                QHash<int, int> idMap;
+                for (auto it = responseMap.begin(); it != responseMap.end(); ++it) {
+                    bool oldOk = false;
+                    const int oldId = it.key().toInt(&oldOk);
+                    const int newId = it.value().toInt();
+                    if (oldOk && newId > 0 && oldId != newId) {
+                        idMap.insert(oldId, newId);
+                    }
+                }
+
+                if (!m_db.beginWriteTransaction()) {
+                    setLastError(m_db.lastError());
+                    emit productSyncFinished(false);
+                    return;
+                }
+
+                app::data::ProductRepository repo(m_db);
+                for (auto it = idMap.begin(); it != idMap.end(); ++it) {
+                    if (!repo.remapId(it.key(), it.value())) {
+                        const QString error = m_db.lastError().isEmpty()
+                                                  ? QStringLiteral("product id remap failed")
+                                                  : m_db.lastError();
+                        m_db.rollback();
+                        setLastError(error);
+                        emit syncStatusChanged(
+                            QStringLiteral("Product sync failed: %1").arg(error));
+                        emit productSyncFinished(false);
+                        return;
+                    }
+                }
+
+                if (!rewritePendingOutboxProductIds(m_db, idMap)) {
+                    const QString error = m_db.lastError().isEmpty()
+                                              ? QStringLiteral("sale queue remap failed")
+                                              : m_db.lastError();
+                    m_db.rollback();
+                    setLastError(error);
+                    emit syncStatusChanged(
+                        QStringLiteral("Product sync failed: %1").arg(error));
+                    emit productSyncFinished(false);
+                    return;
+                }
+
+                QSet<int> remaining = readDirtyProductIds(m_db);
+                for (int sentId : sentIds) {
+                    remaining.remove(sentId);
+                    const auto mapped = idMap.constFind(sentId);
+                    if (mapped != idMap.constEnd()) {
+                        remaining.remove(mapped.value());
+                    }
+                }
+                writeDirtyProductIds(m_db, remaining);
+
+                if (!m_db.commit()) {
+                    const QString error = m_db.lastError();
+                    m_db.rollback();
+                    setLastError(error);
+                    emit productSyncFinished(false);
+                    return;
+                }
+
+                refresh();
+                setLastError(QString());
+                emit syncStatusChanged(
+                    QStringLiteral("Products synced: %1.").arg(sentIds.size()));
+                emit productSyncFinished(true);
+                scheduleFlush();
+            });
 }
 
 void AndroidBackend::syncProducts()
@@ -1529,7 +3104,8 @@ void AndroidBackend::syncProducts()
     QNetworkAccessManager* manager = new QNetworkAccessManager(this);
     QUrl url(base + QStringLiteral("/api/products"));
     QNetworkRequest request(url);
-    request.setRawHeader("X-Mahali-Key", m_syncKey.toUtf8());
+    request.setTransferTimeout(kNetworkTimeoutMs);
+    signGetRequest(request, QByteArray(), m_syncKey.toUtf8());
 
     QNetworkReply* reply = manager->get(request);
     connect(reply, &QNetworkReply::finished, this, [this, reply, manager]() {
@@ -1549,7 +3125,13 @@ void AndroidBackend::syncProducts()
             return;
         }
 
-        const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+        QByteArray responseBody;
+        if (!takeSignedResponse(reply, m_syncKey.toUtf8(), &responseBody)) {
+            setLastError(QStringLiteral("invalid server response signature"));
+            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(m_lastError));
+            return;
+        }
+        const QJsonDocument doc = QJsonDocument::fromJson(responseBody);
         if (!doc.isArray()) {
             setLastError(QStringLiteral("invalid response"));
             emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(m_lastError));
@@ -1563,45 +3145,57 @@ void AndroidBackend::syncProducts()
             return;
         }
 
-        QSqlQuery clear(m_db.handle());
-        if (!clear.exec(QStringLiteral("DELETE FROM products"))) {
-            const QString detail = clear.lastError().text();
-            qWarning() << "android product sync: clear products failed:" << detail;
-            m_db.rollback();
-            setLastError(detail);
-            emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(detail));
-            return;
-        }
-
-        QSqlQuery insert(m_db.handle());
-        insert.prepare(QStringLiteral(
+        const QSet<int> dirty = readDirtyProductIds(m_db);
+        QSqlQuery upsert(m_db.handle());
+        // Additive, not a wipe: phone-created negative rows and dirty local
+        // edits must survive the catalog pull. A PC row whose id is dirty is
+        // skipped until the phone has pushed that edit.
+        upsert.prepare(QStringLiteral(
             "INSERT INTO products (id, barcode, name, cost_price_cents, sale_price_cents, "
             "quantity, unit, package_size, active, sold_by_weight, package_name, "
             "pieces_per_package, package_barcode, package_cost_cents, "
             "is_quick_item, restock_days, last_restocked_at) "
-            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+            "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?) "
+            "ON CONFLICT(id) DO UPDATE SET "
+            "barcode = excluded.barcode, name = excluded.name, "
+            "cost_price_cents = excluded.cost_price_cents, "
+            "sale_price_cents = excluded.sale_price_cents, "
+            "quantity = excluded.quantity, unit = excluded.unit, "
+            "package_size = excluded.package_size, active = excluded.active, "
+            "sold_by_weight = excluded.sold_by_weight, "
+            "package_name = excluded.package_name, "
+            "pieces_per_package = excluded.pieces_per_package, "
+            "package_barcode = excluded.package_barcode, "
+            "package_cost_cents = excluded.package_cost_cents, "
+            "is_quick_item = excluded.is_quick_item, "
+            "restock_days = excluded.restock_days, "
+            "last_restocked_at = excluded.last_restocked_at"));
         for (const QJsonValue& v : arr) {
             const QJsonObject obj = v.toObject();
-            insert.addBindValue(obj.value(QStringLiteral("id")).toInt());
-            insert.addBindValue(optionalText(obj.value(QStringLiteral("barcode"))));
-            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("name"))));
-            insert.addBindValue(obj.value(QStringLiteral("costPriceCents")).toVariant().toLongLong());
-            insert.addBindValue(obj.value(QStringLiteral("salePriceCents")).toVariant().toLongLong());
-            insert.addBindValue(obj.value(QStringLiteral("quantity")).toVariant().toLongLong());
-            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("unit"))));
-            insert.addBindValue(obj.value(QStringLiteral("packageSize")).toInt(0));
-            insert.addBindValue(obj.value(QStringLiteral("active")).toBool() ? 1 : 0);
-            insert.addBindValue(obj.value(QStringLiteral("soldByWeight")).toBool() ? 1 : 0);
-            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("packageName"))));
-            insert.addBindValue(obj.value(QStringLiteral("piecesPerPackage")).toInt(0));
-            insert.addBindValue(optionalText(obj.value(QStringLiteral("packageBarcode"))));
-            insert.addBindValue(obj.value(QStringLiteral("packageCostCents")).toVariant().toLongLong());
-            insert.addBindValue(obj.value(QStringLiteral("isQuickItem")).toBool() ? 1 : 0);
-            insert.addBindValue(obj.value(QStringLiteral("restockDays")).toInt(0));
-            insert.addBindValue(textOrEmpty(obj.value(QStringLiteral("lastRestockedAt"))));
-            if (!insert.exec()) {
-                const QString detail = insert.lastError().text();
-                qWarning() << "android product sync: insert failed:" << detail;
+            const int id = obj.value(QStringLiteral("id")).toInt();
+            if (id <= 0 || dirty.contains(id)) {
+                continue;
+            }
+            upsert.addBindValue(id);
+            upsert.addBindValue(optionalText(obj.value(QStringLiteral("barcode"))));
+            upsert.addBindValue(textOrEmpty(obj.value(QStringLiteral("name"))));
+            upsert.addBindValue(obj.value(QStringLiteral("costPriceCents")).toVariant().toLongLong());
+            upsert.addBindValue(obj.value(QStringLiteral("salePriceCents")).toVariant().toLongLong());
+            upsert.addBindValue(obj.value(QStringLiteral("quantity")).toVariant().toLongLong());
+            upsert.addBindValue(textOrEmpty(obj.value(QStringLiteral("unit"))));
+            upsert.addBindValue(obj.value(QStringLiteral("packageSize")).toInt(0));
+            upsert.addBindValue(obj.value(QStringLiteral("active")).toBool() ? 1 : 0);
+            upsert.addBindValue(obj.value(QStringLiteral("soldByWeight")).toBool() ? 1 : 0);
+            upsert.addBindValue(textOrEmpty(obj.value(QStringLiteral("packageName"))));
+            upsert.addBindValue(obj.value(QStringLiteral("piecesPerPackage")).toInt(0));
+            upsert.addBindValue(optionalText(obj.value(QStringLiteral("packageBarcode"))));
+            upsert.addBindValue(obj.value(QStringLiteral("packageCostCents")).toVariant().toLongLong());
+            upsert.addBindValue(obj.value(QStringLiteral("isQuickItem")).toBool() ? 1 : 0);
+            upsert.addBindValue(obj.value(QStringLiteral("restockDays")).toInt(0));
+            upsert.addBindValue(textOrEmpty(obj.value(QStringLiteral("lastRestockedAt"))));
+            if (!upsert.exec()) {
+                const QString detail = upsert.lastError().text();
+                qWarning() << "android product sync: upsert failed:" << detail;
                 m_db.rollback();
                 setLastError(detail);
                 emit syncStatusChanged(QStringLiteral("Sync failed: %1").arg(detail));
@@ -1639,7 +3233,7 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount)
         const QVariantMap row = value.toMap();
         app::core::SaleItem item;
         item.productId = row.value(QStringLiteral("productId")).toInt();
-        if (item.productId <= 0) {
+        if (item.productId == 0) {
             item.productId = row.value(QStringLiteral("id")).toInt();
         }
         item.quantity = row.value(QStringLiteral("quantity")).toLongLong();
@@ -1647,7 +3241,12 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount)
         item.unitKind = row.value(QStringLiteral("unitKind")).toString();
         item.piecesConsumed = row.value(QStringLiteral("piecesConsumed")).toLongLong();
 
-        if (item.productId <= 0 || item.quantity <= 0 || item.unitPriceCents < 0) {
+        // A negative id is a product created on this phone that the PC has not
+        // seen yet. It is a first-class local product: the ledger records the
+        // sale against it, and the product sync remap rewrites the queued sale
+        // to the PC id before the outbox is drained. Only id 0 means "no
+        // product", which is genuinely invalid.
+        if (item.productId == 0 || item.quantity <= 0 || item.unitPriceCents < 0) {
             emit syncStatusChanged(QStringLiteral("Sale save failed: invalid item"));
             return false;
         }
@@ -1666,6 +3265,8 @@ bool AndroidBackend::sendSale(const QVariantList& items, double totalAmount)
         return false;
     }
 
+    m_lastSaleId = saved.entityId;
+    emit lastSaleIdChanged();
     refreshPendingCount();
     // The invoices tab shows "my sales" from this list, so a sale made here
     // appears there without waiting for a network round trip.

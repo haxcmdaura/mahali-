@@ -2,9 +2,13 @@ import QtQuick
 import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
+import "components"
+import "theme"
 
 Page {
     id: root
+
+    background: Rectangle { color: Theme.background }
 
     function statusText(status) {
         if (status === "uploaded")
@@ -18,10 +22,10 @@ Page {
 
     function statusColor(status) {
         if (status === "uploaded")
-            return Material.color(Material.Green)
+            return Theme.success
         if (status === "upload_failed")
-            return Material.color(Material.Red)
-        return Material.color(Material.Orange)
+            return Theme.error
+        return Theme.warning
     }
 
     function displayDate(iso) {
@@ -31,14 +35,17 @@ Page {
     }
 
     header: ToolBar {
+        background: Rectangle { color: Theme.surface }
+
         Label {
             anchors.fill: parent
-            anchors.leftMargin: 16
-            anchors.rightMargin: 16
+            anchors.leftMargin: Theme.spacingMedium
+            anchors.rightMargin: Theme.spacingMedium
             verticalAlignment: Text.AlignVCenter
             text: qsTr("Achats")
             font.bold: true
-            font.pixelSize: 20
+            font.pixelSize: Theme.fontTitle
+            color: Theme.text
         }
     }
 
@@ -56,15 +63,15 @@ Page {
             Layout.margins: 12
             spacing: 8
 
-            Button {
+            AppButton {
                 Layout.fillWidth: true
                 text: qsTr("Prendre une photo")
-                highlighted: true
                 onClicked: cameraDialog.open()
             }
 
-            Button {
+            AppButton {
                 Layout.fillWidth: true
+                kind: "secondary"
                 text: qsTr("Tout envoyer")
                 enabled: backend.supplierInvoices.length > 0
                 onClicked: backend.uploadPendingSupplierInvoices()
@@ -73,11 +80,11 @@ Page {
 
         Label {
             Layout.fillWidth: true
-            Layout.leftMargin: 12
-            Layout.rightMargin: 12
+            Layout.leftMargin: Theme.spacingMedium
+            Layout.rightMargin: Theme.spacingMedium
             visible: text.length > 0
             text: backend.lastError
-            color: Material.color(Material.Red)
+            color: Theme.error
             wrapMode: Text.WordWrap
         }
 
@@ -86,21 +93,21 @@ Page {
 
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.margins: 12
+            Layout.margins: Theme.spacingMedium
             clip: true
-            spacing: 8
+            spacing: Theme.spacingSmall
             model: backend.supplierInvoices
 
             delegate: Rectangle {
                 width: list.width
                 height: 104
-                radius: 10
-                color: Material.dialogColor
-                border.color: "#22000000"
+                radius: Theme.radiusLarge
+                color: Theme.surface
+                border.color: Theme.border
 
                 RowLayout {
                     anchors.fill: parent
-                    anchors.margins: 8
+                    anchors.margins: Theme.spacingSmall
                     spacing: 10
 
                     Image {
@@ -115,14 +122,14 @@ Page {
 
                         Rectangle {
                             anchors.fill: parent
-                            color: "#f0f0f0"
+                            color: Theme.surfaceAlt
                             visible: parent.status !== Image.Ready
-                            radius: 6
+                            radius: Theme.radiusSmall
 
                             Label {
                                 anchors.centerIn: parent
                                 text: qsTr("Facture")
-                                opacity: 0.5
+                                color: Theme.textMuted
                             }
                         }
                     }
@@ -135,14 +142,15 @@ Page {
                             Layout.fillWidth: true
                             text: root.displayDate(modelData.createdAt)
                             font.bold: true
+                            color: Theme.text
                             elide: Text.ElideRight
                         }
 
                         Label {
                             Layout.fillWidth: true
                             text: modelData.uuid
-                            opacity: 0.55
-                            font.pixelSize: 11
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontCaption
                             elide: Text.ElideRight
                         }
 

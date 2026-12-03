@@ -105,7 +105,9 @@ void disarmDefaults(QDialogButtonBox* buttons)
 } // namespace
 
 PurchaseDialogResult showPurchaseDialog(QWidget* parent, app::data::Database& db, int supplierId,
-                                        const core::Purchase& initial)
+                                        const core::Purchase& initial,
+                                        long long expectedTotalCents,
+                                        const QString& supplierHint)
 {
     PurchaseDialogResult result;
 
@@ -160,6 +162,12 @@ PurchaseDialogResult showPurchaseDialog(QWidget* parent, app::data::Database& db
     headerGrid->addWidget(vatField, 1, 3);
     headerGrid->addWidget(caption(tr("Note")), 1, 4);
     headerGrid->addWidget(noteField, 1, 5);
+    if (!supplierHint.isEmpty()) {
+        auto* supplierHintLabel =
+            new QLabel(tr("Fournisseur OCR : %1").arg(supplierHint));
+        supplierHintLabel->setObjectName(QStringLiteral("faintText"));
+        headerGrid->addWidget(supplierHintLabel, 2, 0, 1, 6);
+    }
     headerGrid->setColumnStretch(1, 1);
     headerGrid->setColumnStretch(3, 1);
     headerGrid->setColumnStretch(5, 2);
@@ -248,6 +256,12 @@ PurchaseDialogResult showPurchaseDialog(QWidget* parent, app::data::Database& db
         tr("Les espèces sortent du tiroir et doivent être imputées à une session ouverte."));
     totalsGrid->addWidget(caption(tr("Mode de règlement")), 3, 2);
     totalsGrid->addWidget(methodCombo, 3, 3);
+    if (expectedTotalCents > 0) {
+        auto* expectedValue = new QLabel(formatMoney(expectedTotalCents));
+        expectedValue->setObjectName(QStringLiteral("ocrTotalHint"));
+        totalsGrid->addWidget(caption(tr("Total OCR attendu")), 4, 0);
+        totalsGrid->addWidget(expectedValue, 4, 1);
+    }
     totalsGrid->setColumnStretch(1, 1);
     totalsGrid->setColumnStretch(3, 1);
 

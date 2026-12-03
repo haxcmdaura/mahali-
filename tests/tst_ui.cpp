@@ -8,6 +8,8 @@
 #include <QSpinBox>
 #include <QAbstractSocket>
 #include <QHostAddress>
+#include <QJsonDocument>
+#include <QJsonObject>
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QStandardPaths>
@@ -69,8 +71,10 @@
 #include "data/occasion_repository.h"
 #include "data/occasion_service.h"
 #include "data/occasion_offer_repository.h"
+#include "data/ocr_service.h"
 #include "data/payment_repository.h"
 #include "data/payment_service.h"
+#include "data/purchase_repository.h"
 #include "data/product_repository.h"
 #include "data/report_service.h"
 #include "data/sale_item_repository.h"
@@ -79,6 +83,7 @@
 #include "data/service_invoice_repository.h"
 #include "data/setting_repository.h"
 #include "data/stock_movement_repository.h"
+#include "data/supplier_invoice_repository.h"
 #include "data/supplier_repository.h"
 #include "data/user_repository.h"
 #include "network/sync_client.h"
@@ -102,6 +107,7 @@
 #include "ui/server_controller.h"
 #include "ui/settings_page.h"
 #include "ui/stock_page.h"
+#include "ui/supplier_invoices_page.h"
 #include "ui/suppliers_page.h"
 #include "ui/main_window.h"
 #include "ui/printing/receipt_printer.h"
@@ -210,6 +216,10 @@ private slots:
     void quick_item_add_dialog_saves_and_refreshes_bar();
     void pos_quick_item_focuses_quantity_cell();
     void invoices_page_has_three_tabs();
+    void supplier_invoices_page_lists_and_imports();
+    void ocr_regex_parser_test();
+    void ocr_saves_data_to_db();
+    void convert_parsed_invoice_to_purchase();
     void service_invoice_dialog_saves_into_services_tab();
     void customerCreditAndPayment();
     void expensesAndDrawings();
@@ -2436,6 +2446,242 @@ void UiTest::invoices_page_has_three_tabs()
     QCOMPARE(tabs->tabText(0), QStringLiteral("Factures Fournisseurs"));
     QCOMPARE(tabs->tabText(1), QStringLiteral("Factures Ventes"));
     QCOMPARE(tabs->tabText(2), QStringLiteral("Factures Services"));
+}
+
+void UiTest::supplier_invoices_page_lists_and_imports()
+{
+    const QString path = m_dir.filePath(QStringLiteral("supplier-invoices-page.sqlite"));
+    QFile::remove(path);
+    data::Database db(path);
+
+    data::SupplierInvoiceRepository invoices(db);
+    data::SupplierInvoice pending;
+    pending.uuid = QStringLiteral("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee");
+    pending.localPath = QStringLiteral("pc_supplier_invoices/%1.jpg").arg(pending.uuid);
+    pending.status = QStringLiteral("pending_review");
+    pending.createdAt = QStringLiteral("2026-12-01T10:00:00.000Z");
+    QVERIFY(invoices.insert(pending) > 0);
+
+    data::SupplierInvoice alreadyImported;
+    alreadyImported.uuid = QStringLiteral("11111111-2222-3333-4444-555555555555");
+    alreadyImported.localPath =
+        QStringLiteral("pc_supplier_invoices/%1.jpg").arg(alreadyImported.uuid);
+    alreadyImported.status = QStringLiteral("imported");
+    alreadyImported.createdAt = QStringLiteral("2026-12-02T11:00:00.000Z");
+    QVERIFY(invoices.insert(alreadyImported) > 0);
+
+    ui::SupplierInvoicesPage page(db);
+    QTableWidget* table = page.table();
+    QVERIFY2(table != nullptr, "the supplier invoices page needs a table");
+    QCOMPARE(table->rowCount(), 2);
+    QCOMPARE(table->columnCount(), 3);
+    QCOMPARE(table->horizontalHeaderItem(0)->text(), QStringLiteral("Date"));
+    QCOMPARE(table->horizontalHeaderItem(1)->text(), QStringLiteral("UUID"));
+    QCOMPARE(table->horizontalHeaderItem(2)->text(), QStringLiteral("Statut"));
+
+    // Newest capture first.
+    QCOMPARE(table->item(0, 1)->text(), alreadyImported.uuid);
+    QCOMPARE(table->item(0, 2)->text(), QStringLiteral("Importée"));
+    QCOMPARE(table->item(1, 1)->text(), pending.uuid);
+    QCOMPARE(table->item(1, 2)->text(),
+             QStringLiteral("En attente de vérification"));
+
+    QPushButton* import = page.importButton();
+    QVERIFY2(import != nullptr, "the page needs an import button");
+    QVERIFY(!import->isEnabled());
+
+    QPushButton* ocr = page.ocrButton();
+    QVERIFY2(ocr != nullptr, "the page needs an OCR button");
+
+    // OCR is only offered for captures still waiting for review.
+    table->selectRow(0);
+    QVERIFY(!ocr->isEnabled());
+    table->selectRow(1);
+    QVERIFY(ocr->isEnabled());
+    QVERIFY(import->isEnabled());
+
+    import->click();
+
+    const auto stored = invoices.findByUuid(pending.uuid);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->status, QStringLiteral("imported"));
+    QCOMPARE(table->item(1, 2)->text(), QStringLiteral("Importée"));
+
+    QPushButton* createPurchase = page.createPurchaseButton();
+    QVERIFY2(createPurchase != nullptr, "the page needs a create-purchase button");
+    table->selectRow(1);
+    QVERIFY(createPurchase->isEnabled());
+}
+
+void UiTest::ocr_regex_parser_test()
+{
+    const QString french = QStringLiteral(
+        "SARL EXEMPLE\n"
+        "Facture N° FA-2026-0192\n"
+        "Date: 01/12/2026\n"
+        "Total HT: 10 000,00\n"
+        "TVA 19%: 1 900,00\n"
+        "Total TTC: 11 900,00 DZD\n");
+    const data::OcrInvoiceFields fr = data::OcrService::parseText(french);
+    QCOMPARE(fr.supplier, QStringLiteral("SARL EXEMPLE"));
+    QCOMPARE(fr.total, QStringLiteral("11900.00"));
+    QCOMPARE(fr.date, QStringLiteral("2026-12-01"));
+
+    const QString arabic = QStringLiteral(
+        "فاتورة المورد\n"
+        "التاريخ: 2026-12-02\n"
+        "المجموع الإجمالي: ١٢ ٥٠٠,٥٠ دج\n");
+    const data::OcrInvoiceFields ar = data::OcrService::parseText(arabic);
+    QCOMPARE(ar.total, QStringLiteral("12500.50"));
+    QCOMPARE(ar.date, QStringLiteral("2026-12-02"));
+}
+
+void UiTest::ocr_saves_data_to_db()
+{
+    const QString path = m_dir.filePath(QStringLiteral("ocr-save.sqlite"));
+    QFile::remove(path);
+    data::Database db(path);
+
+    data::SupplierInvoiceRepository invoices(db);
+    data::SupplierInvoice invoice;
+    invoice.uuid = QStringLiteral("bbbbbbbb-cccc-dddd-eeee-ffffffffffff");
+    invoice.localPath = QStringLiteral("pc_supplier_invoices/%1.jpg").arg(invoice.uuid);
+    invoice.status = QStringLiteral("pending_review");
+    invoice.createdAt = QStringLiteral("2026-12-02T10:00:00.000Z");
+    QVERIFY(invoices.insert(invoice) > 0);
+
+    QJsonObject parsed;
+    parsed.insert(QStringLiteral("total"), QStringLiteral("11900.00"));
+    parsed.insert(QStringLiteral("date"), QStringLiteral("2026-12-01"));
+    parsed.insert(QStringLiteral("rawText"), QStringLiteral("Total TTC 11 900,00"));
+    const QString parsedJson =
+        QString::fromUtf8(QJsonDocument(parsed).toJson(QJsonDocument::Compact));
+
+    QVERIFY(invoices.updateParsedData(invoice.uuid, parsedJson,
+                                     QStringLiteral("imported")));
+
+    const auto stored = invoices.findByUuid(invoice.uuid);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->status, QStringLiteral("imported"));
+    QCOMPARE(stored->parsedData, parsedJson);
+
+    const QJsonObject saved =
+        QJsonDocument::fromJson(stored->parsedData.toUtf8()).object();
+    QCOMPARE(saved.value(QStringLiteral("total")).toString(), QStringLiteral("11900.00"));
+    QCOMPARE(saved.value(QStringLiteral("date")).toString(), QStringLiteral("2026-12-01"));
+}
+
+void UiTest::convert_parsed_invoice_to_purchase()
+{
+    const QString path = m_dir.filePath(QStringLiteral("convert-invoice.sqlite"));
+    QFile::remove(path);
+    data::Database db(path);
+
+    data::SupplierRepository suppliers(db);
+    core::Supplier supplier;
+    supplier.name = QStringLiteral("SARL EXEMPLE");
+    supplier.active = true;
+    const int supplierId = suppliers.save(supplier);
+    QVERIFY(supplierId > 0);
+
+    data::ProductRepository products(db);
+    core::Product product;
+    product.barcode = QStringLiteral("6130000000099");
+    product.name = QStringLiteral("OCR Product");
+    product.costPriceCents = 6000;
+    product.salePriceCents = 7000;
+    product.unit = QStringLiteral("piece");
+    product.packageSize = 1;
+    const int productId = products.save(product);
+    QVERIFY(productId > 0);
+    products.adjustStock(productId, 10, QStringLiteral("opening"));
+    const auto before = products.findById(productId);
+    QVERIFY(before.has_value());
+    const long long stockBefore = before->quantity;
+
+    data::SupplierInvoiceRepository invoices(db);
+    data::SupplierInvoice invoice;
+    invoice.uuid = QStringLiteral("cccccccc-dddd-eeee-ffff-000000000000");
+    invoice.localPath = QStringLiteral("pc_supplier_invoices/%1.jpg").arg(invoice.uuid);
+    invoice.status = QStringLiteral("imported");
+    invoice.createdAt = QStringLiteral("2026-12-02T09:00:00.000Z");
+    QJsonObject parsed;
+    parsed.insert(QStringLiteral("supplier"), QStringLiteral("SARL EXEMPLE"));
+    parsed.insert(QStringLiteral("total"), QStringLiteral("6000.00"));
+    parsed.insert(QStringLiteral("date"), QStringLiteral("2026-12-02"));
+    parsed.insert(QStringLiteral("rawText"), QStringLiteral("Total TTC 6000,00"));
+    invoice.parsedData =
+        QString::fromUtf8(QJsonDocument(parsed).toJson(QJsonDocument::Compact));
+    QVERIFY(invoices.insert(invoice) > 0);
+
+    ui::SupplierInvoicesPage page(db);
+    QTableWidget* table = page.table();
+    QVERIFY(table != nullptr);
+    QCOMPARE(table->rowCount(), 1);
+    table->selectRow(0);
+
+    QPushButton* create = page.createPurchaseButton();
+    QVERIFY2(create != nullptr, "the page needs a create-purchase button");
+    QVERIFY(create->isEnabled());
+
+    bool dialogSeen = false;
+    bool saved = false;
+    QTimer::singleShot(0, [&]() {
+        auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget());
+        if (!modal) {
+            return;
+        }
+        dialogSeen = true;
+
+        auto* items = modal->findChild<QTableWidget*>(QStringLiteral("productTable"));
+        if (!items) {
+            return;
+        }
+        auto* name = qobject_cast<QLineEdit*>(items->cellWidget(0, 0));
+        if (!name) {
+            return;
+        }
+        name->setText(QStringLiteral("OCR Product"));
+        QTest::keyClick(name, Qt::Key_Return);
+
+        auto* save = modal->findChild<QPushButton*>(QStringLiteral("primary"));
+        if (!save) {
+            return;
+        }
+        save->click();
+        saved = true;
+    });
+    QTimer watchdog;
+    watchdog.setSingleShot(true);
+    QObject::connect(&watchdog, &QTimer::timeout, [&]() {
+        if (auto* modal = qobject_cast<QDialog*>(QApplication::activeModalWidget())) {
+            modal->reject();
+        }
+    });
+    watchdog.start(5000);
+
+    create->click();
+    watchdog.stop();
+
+    QVERIFY(dialogSeen);
+    QVERIFY(saved);
+
+    const auto purchases = data::PurchaseRepository(db).findAll();
+    QCOMPARE(purchases.size(), std::size_t(1));
+    const core::Purchase& purchase = purchases.front();
+    QVERIFY(purchase.id > 0);
+    QCOMPARE(purchase.supplierId, supplierId);
+    QCOMPARE(purchase.totalCents, 6000LL);
+
+    const auto stored = invoices.findByUuid(invoice.uuid);
+    QVERIFY(stored.has_value());
+    QCOMPARE(stored->status, QStringLiteral("converted_to_purchase"));
+    QCOMPARE(stored->purchaseId, purchase.id);
+
+    const auto after = products.findById(productId);
+    QVERIFY(after.has_value());
+    QCOMPARE(after->quantity, stockBefore + 1);
+    QCOMPARE(suppliers.balanceCentsFor(supplierId), 6000LL);
 }
 
 void UiTest::service_invoice_dialog_saves_into_services_tab()

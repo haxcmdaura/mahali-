@@ -24,7 +24,13 @@ struct PurchaseDialogResult {
 // service grows a way to update an invoice: for now its id is ignored, because
 // recordPurchase always inserts, so passing one records a second invoice rather
 // than replacing the first.
+//
+// expectedTotalCents and supplierHint are the OCR review figures. The total is
+// shown as a reference because the invoice total is always recomputed from the
+// lines; the hint names the parsed supplier even when no supplier row matches.
 PurchaseDialogResult showPurchaseDialog(QWidget* parent, app::data::Database& db, int supplierId,
-                                        const core::Purchase& initial = {});
+                                        const core::Purchase& initial = {},
+                                        long long expectedTotalCents = 0,
+                                        const QString& supplierHint = {});
 
 } // namespace app::ui

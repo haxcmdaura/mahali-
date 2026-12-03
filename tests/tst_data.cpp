@@ -74,6 +74,17 @@
 
 using namespace app;
 
+// SyncProcessor only exposes the authenticated entry point now; tests build a
+// correctly signed batch instead of calling a second, unauthenticated loop.
+network::SyncBatchResult processOps(network::SyncProcessor& processor,
+                                    const QJsonArray& ops)
+{
+    const QByteArray body = QJsonDocument(ops).toJson(QJsonDocument::Compact);
+    const QByteArray key = QByteArrayLiteral("test-key");
+    return processor.process(body, network::SyncProtocol::hmacSha256(body, key),
+                             key);
+}
+
 // The window the reversal tests read back. One hour either side of startup,
 // wide enough to cover the whole run: the suite shares a single database, so a
 // test cannot assume it is looking at an empty ledger and has to count relative
@@ -1576,7 +1587,7 @@ void DataLayerTest::sync_sale_preserves_business_time_and_marks_source()
     op.insert(QStringLiteral("items"), QJsonArray{item});
 
     network::SyncProcessor processor(f.db);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.errors.size(), 0);
     QCOMPARE(result.applied.size(), 1);
 
@@ -3652,7 +3663,7 @@ void DataLayerTest::sync_sale_without_session_creates_auto_session()
     op.insert(QStringLiteral("items"), QJsonArray{item});
 
     network::SyncProcessor processor(db);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.errors.size(), 0);
     QCOMPARE(result.applied.size(), 1);
 
@@ -3701,7 +3712,7 @@ void DataLayerTest::auto_session_opened_at_matches_local_format()
     op.insert(QStringLiteral("items"), QJsonArray{item});
 
     network::SyncProcessor processor(db);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.errors.size(), 0);
     QCOMPARE(result.applied.size(), 1);
 
@@ -3752,7 +3763,7 @@ void DataLayerTest::auto_session_opened_at_within_business_day()
     op.insert(QStringLiteral("items"), QJsonArray{item});
 
     network::SyncProcessor processor(db);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.errors.size(), 0);
     QCOMPARE(result.applied.size(), 1);
 
@@ -3822,7 +3833,7 @@ void DataLayerTest::sync_sale_uses_existing_session_when_present()
     op.insert(QStringLiteral("items"), QJsonArray{item});
 
     network::SyncProcessor processor(db);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.errors.size(), 0);
     QCOMPARE(result.applied.size(), 1);
 
@@ -3857,7 +3868,7 @@ void DataLayerTest::sync_sale_rolls_back_auto_session_on_apply_failure()
     op.insert(QStringLiteral("items"), QJsonArray{item});
 
     network::SyncProcessor processor(db);
-    const network::SyncBatchResult result = processor.processJson(QJsonArray{op});
+    const network::SyncBatchResult result = processOps(processor, QJsonArray{op});
     QCOMPARE(result.applied.size(), 0);
     QCOMPARE(result.errors.size(), 1);
 

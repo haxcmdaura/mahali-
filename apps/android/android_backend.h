@@ -1,10 +1,17 @@
 #pragma once
 
+#include <QByteArray>
+#include <QHash>
 #include <QObject>
 #include <QString>
 #include <QVariant>
 
+#include <functional>
+
 class QImage;
+class QBluetoothSocket;
+class QBluetoothDeviceDiscoveryAgent;
+class QThread;
 
 namespace app::data {
 class Database;
@@ -17,6 +24,8 @@ class AndroidBackend : public QObject
 {
     Q_OBJECT
     Q_PROPERTY(QVariantList products READ products NOTIFY productsChanged)
+    // Negative staged rows plus positive rows with unsent local edits.
+    Q_PROPERTY(int unsyncedProductCount READ unsyncedProductCount NOTIFY productsChanged)
     Q_PROPERTY(QString lastError READ lastError NOTIFY lastErrorChanged)
     Q_PROPERTY(int pendingCount READ pendingCount NOTIFY pendingCountChanged)
     Q_PROPERTY(bool syncing READ syncing NOTIFY syncingChanged)
@@ -39,11 +48,24 @@ class AndroidBackend : public QObject
     Q_PROPERTY(QVariantMap currentOccasion READ currentOccasion NOTIFY occasionsChanged)
     Q_PROPERTY(QString occasionMode READ occasionMode NOTIFY occasionsChanged)
     Q_PROPERTY(QVariantList supplierInvoices READ supplierInvoices NOTIFY supplierInvoicesChanged)
+    // Bluetooth thermal printer. The MAC/name are persisted so a restart still
+    // knows which printer to use; the socket is opened lazily on the first print.
+    Q_PROPERTY(QVariantList foundPrinters READ foundPrinters NOTIFY foundPrintersChanged)
+    Q_PROPERTY(QString currentPrinterName READ currentPrinterName NOTIFY printerChanged)
+    Q_PROPERTY(bool printerConnected READ printerConnected NOTIFY printerChanged)
+    Q_PROPERTY(QString printerStatus READ printerStatus NOTIFY printerStatusChanged)
+    Q_PROPERTY(int lastSaleId READ lastSaleId NOTIFY lastSaleIdChanged)
+    Q_PROPERTY(QVariantList customers READ customers NOTIFY customersChanged)
 
 public:
     explicit AndroidBackend(app::data::Database& db, QObject* parent = nullptr);
+    // The outbox drain runs on a worker thread; joining it here keeps a QThread
+    // from being destroyed mid-request when the QML engine tears the backend
+    // down at shutdown.
+    ~AndroidBackend() override;
 
     QVariantList products() const;
+    int unsyncedProductCount() const;
     QString lastError() const;
     int pendingCount() const { return m_pendingCount; }
     bool syncing() const { return m_syncing; }
@@ -68,6 +90,13 @@ public:
 
     QVariantList supplierInvoices() const { return m_supplierInvoices; }
 
+    QVariantList foundPrinters() const { return m_foundPrinters; }
+    QString currentPrinterName() const { return m_printerName; }
+    bool printerConnected() const;
+    QString printerStatus() const { return m_printerStatus; }
+    int lastSaleId() const { return m_lastSaleId; }
+    QVariantList customers() const { return m_customers; }
+
     // Each setter writes the value through to the settings table immediately,
     // so it survives a restart without a separate "save" step.
     void setServerUrl(const QString& serverUrl);
@@ -77,6 +106,13 @@ public:
     Q_INVOKABLE void refresh();
     Q_INVOKABLE void syncProducts();
 
+    // Phone-side product editing. A new product is staged under a negative id;
+    // saveProduct/adjustStock mark it dirty so the next syncProductsToPc()
+    // pushes it and adopts the PC's positive id.
+    Q_INVOKABLE bool saveProduct(const QVariantMap& productData);
+    Q_INVOKABLE bool adjustStock(int productId, long long delta, const QString& reason);
+    Q_INVOKABLE void syncProductsToPc();
+
     // GET /api/health against the stored server. Health takes no HMAC; a 200
     // means the PC is reachable, which is all the settings page needs to say.
     Q_INVOKABLE void testConnection();
@@ -84,6 +120,17 @@ public:
     // Flush queued sales, then pull the product catalog, both using the stored
     // connection.
     Q_INVOKABLE void syncNow();
+
+    // Customer accounts. Phone-created rows get negative ids exactly like
+    // products; syncCustomers pushes them, adopts the PC ids, pulls the active
+    // list, and rewrites any queued customer debt before the outbox drains.
+    Q_INVOKABLE void syncCustomers();
+    Q_INVOKABLE bool saveCustomer(const QVariantMap& customerData);
+    // Records a credit sale: one customer transaction plus its item lines, a
+    // stock movement, and a CustomerDebt outbox operation. customerId may be
+    // negative (a phone-created customer) but not 0.
+    Q_INVOKABLE bool sendDebtSale(const QVariantList& items, double totalAmount,
+                                  int customerId);
 
     // Rebuilds the "my sales" list from this phone's own sales rows. No network:
     // the invoices tab has to work on a dead LAN, which is the whole point of
@@ -110,6 +157,14 @@ public:
     Q_INVOKABLE void uploadSupplierInvoice(const QString& uuid);
     Q_INVOKABLE void uploadPendingSupplierInvoices();
     Q_INVOKABLE void requestCameraPermission();
+
+    // Bluetooth thermal printer (SPP). Discovery and connection are entirely
+    // asynchronous; printing reads the sale, formats ESC/POS, and writes to the
+    // socket without blocking the UI thread. A failed print never fails a sale.
+    Q_INVOKABLE void scanPrinters();
+    Q_INVOKABLE void connectToPrinter(const QString& address);
+    Q_INVOKABLE void disconnectPrinter();
+    Q_INVOKABLE void printReceipt(int saleId);
 
     // Rebuilds the occasion/offer lists from the phone's own tables.
     Q_INVOKABLE void refreshOccasions();
@@ -174,14 +229,33 @@ signals:
     void supplierInvoicesChanged();
     void supplierInvoiceUploadFinished(const QString& uuid, const QString& status);
     void cameraPermissionGranted(bool granted);
+    void printersFound(const QVariantList& printers);
+    void foundPrintersChanged();
+    void printerChanged();
+    void printerStatusChanged(const QString& status);
+    void lastSaleIdChanged();
+    void customersChanged();
+    void customerSyncFinished(bool ok);
+    // Emitted once per syncProductsToPc() call, including early exits.
+    void productSyncFinished(bool ok);
 
 private:
     void setLastError(const QString& error);
     QString saveSupplierInvoiceImage(const QImage& image);
     void setSyncing(bool syncing);
     void refreshPendingCount();
+    void refreshCustomers();
+    void pullCustomers();
     void loadStoredConnection();
     void scheduleFlush();
+
+    void requestBluetoothPermission(std::function<void()> onGranted);
+    void startPrinterScan();
+    void addFoundPrinter(const QString& address, const QString& name);
+    void connectToPrinterNow(const QString& address);
+    void ensurePrinterSocket();
+    void writePendingReceipt();
+    void setPrinterStatus(const QString& status);
 
     app::data::Database& m_db;
     QVariantList m_cache;
@@ -196,9 +270,30 @@ private:
     QVariantList m_occasions;
     QVariantList m_occasionOffers;
     QVariantList m_supplierInvoices;
+    QVariantList m_customers;
+    // PC-side balances are a snapshot, not a local ledger. Kept here so a
+    // pulled customer shows what the PC says they owe; local credit sales add
+    // to it until the next pull replaces the snapshot.
+    QHash<int, long long> m_customerBalanceBase;
+    QVariantList m_foundPrinters;
+    QString m_printerAddress;
+    QString m_printerName;
+    QString m_printerStatus;
+    QByteArray m_pendingReceipt;
+    int m_pendingPrintSaleId = 0;
+    int m_lastSaleId = 0;
+    bool m_printing = false;
+    QBluetoothSocket* m_printerSocket = nullptr;
+    QBluetoothDeviceDiscoveryAgent* m_discoveryAgent = nullptr;
     int m_pendingCount = 0;
     bool m_loadingStoreSales = false;
     bool m_syncing = false;
     bool m_connectionTesting = false;
     bool m_flushScheduled = false;
+    bool m_productSyncRunning = false;
+    bool m_customerSyncRunning = false;
+    QThread* m_flushThread = nullptr;
+    // Set by syncNow(): after the product push finishes, continue with the
+    // outbox and the catalog pull so a sale of a new product is remapped first.
+    bool m_syncNowPending = false;
 };

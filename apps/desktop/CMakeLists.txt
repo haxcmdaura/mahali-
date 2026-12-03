@@ -61,3 +61,72 @@ ${TS_QRC_BODY}    </qresource>
 add_custom_target(mahali_translations ALL DEPENDS ${TS_QM_FILES})
 add_dependencies(mahali-desktop mahali_translations)
 target_sources(mahali-desktop PRIVATE ${TS_QM_FILES} ${TS_BUILD_DIR}/mahali_translations.qrc)
+
+# ---------------------------------------------------------------------------
+# Install layout shared by `cmake --install`, CPack DEB/NSIS and the AppImage
+# script. On Linux this becomes /usr/bin/mahali-desktop plus a desktop entry,
+# an icon and the compiled catalogues; the catalogue files are also embedded in
+# the binary, but installing them keeps translators able to override them.
+# ---------------------------------------------------------------------------
+# Linux follows the FHS (/usr/bin); NSIS keeps the executable at the install
+# root so its generated Start Menu/desktop shortcuts and the embedded icon name
+# ("mahali-desktop.exe") resolve without extra NSIS scripting.
+if(WIN32)
+    set(MAHALI_INSTALL_RUNTIME_DIR ".")
+else()
+    set(MAHALI_INSTALL_RUNTIME_DIR "${CMAKE_INSTALL_BINDIR}")
+endif()
+
+install(TARGETS mahali-desktop
+    RUNTIME DESTINATION ${MAHALI_INSTALL_RUNTIME_DIR})
+
+install(FILES ${TS_QM_FILES}
+    DESTINATION ${CMAKE_INSTALL_DATADIR}/mahali/translations)
+
+install(FILES ${PROJECT_SOURCE_DIR}/README.md
+    DESTINATION ${CMAKE_INSTALL_DOCDIR})
+
+if(UNIX AND NOT APPLE)
+    install(FILES ${PROJECT_SOURCE_DIR}/packaging/linux/mahali.desktop
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/applications)
+    install(FILES ${PROJECT_SOURCE_DIR}/packaging/linux/mahali.png
+        DESTINATION ${CMAKE_INSTALL_DATADIR}/icons/hicolor/256x256/apps
+        RENAME mahali.png)
+endif()
+
+if(WIN32)
+    # The .rc already embeds the icon in the executable; the extra copy gives
+    # the NSIS shortcut a stable icon path and keeps the installer self-contained.
+    install(FILES ${CMAKE_CURRENT_SOURCE_DIR}/mahali-orange.ico
+        DESTINATION ${MAHALI_INSTALL_RUNTIME_DIR}
+        RENAME mahali.ico)
+
+    # Qt DLLs and plugins must be in the staged tree before CPack builds NSIS.
+    # Running windeployqt from an install(CODE) rule means both `cpack -G NSIS`
+    # and `cmake --install` (used by packaging/windows/build-installer.ps1)
+    # produce a runnable folder without a separate manual step.
+    find_program(MAHALI_WINDEPLOYQT
+        NAMES windeployqt windeployqt.exe
+        HINTS
+            "${QT6_INSTALL_PREFIX}/bin"
+            "${Qt6_DIR}/../../../bin"
+        DOC "Qt windeployqt used to bundle Qt DLLs into the Windows installer")
+    if(MAHALI_WINDEPLOYQT)
+        install(CODE "
+            execute_process(
+                COMMAND \"${MAHALI_WINDEPLOYQT}\" --release --compiler-runtime
+                        --no-translations
+                        \"\${CMAKE_INSTALL_PREFIX}/${MAHALI_INSTALL_RUNTIME_DIR}/mahali-desktop.exe\"
+                RESULT_VARIABLE _mahali_windeploy_result)
+            if(NOT _mahali_windeploy_result EQUAL 0)
+                message(FATAL_ERROR
+                    \"windeployqt failed (exit \${_mahali_windeploy_result}); the installer would not contain Qt.\")
+            endif()
+        ")
+    else()
+        message(WARNING
+            "windeployqt was not found. Add Qt's bin directory to PATH or pass "
+            "-DMAHALI_WINDEPLOYQT=/path/to/windeployqt.exe; otherwise the NSIS "
+            "package will not contain the Qt runtime.")
+    endif()
+endif()

@@ -11,6 +11,15 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera" android:required="false" />
     <uses-feature android:name="android.hardware.camera.autofocus" android:required="false" />
+    <!-- Thermal printer over Classic Bluetooth SPP. androiddeployqt also
+         injects these for the Qt Bluetooth module; keeping them identical here
+         lets the manifest merger treat them as duplicates (warning) instead of
+         conflicting declarations (error). -->
+    <uses-permission android:name="android.permission.BLUETOOTH" />
+    <uses-permission android:name="android.permission.BLUETOOTH_ADMIN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_SCAN" />
+    <uses-permission android:name="android.permission.BLUETOOTH_CONNECT" />
+    <uses-feature android:name="android.hardware.bluetooth" android:required="false" />
     <supports-screens
         android:anyDensity="true"
         android:largeScreens="true"

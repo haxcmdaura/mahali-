@@ -77,6 +77,8 @@ target_sources(mahali-data PRIVATE
     occasion_offer_repository.cpp
     occasion_offer_repository.h
     occasion_service.cpp
+    ocr_service.cpp
+    ocr_service.h
     supplier_report_service.cpp
     daily_report_service.cpp
     sync_outbox_repository.cpp

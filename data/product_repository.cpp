@@ -254,6 +254,161 @@ int ProductRepository::save(const core::Product& product)
     return product.id;
 }
 
+int ProductRepository::insertWithId(const core::Product& product, int id, long long quantity)
+{
+    QSqlQuery query(m_db.handle());
+    query.prepare(QStringLiteral(
+        "INSERT INTO products "
+        "(id, barcode, name, cost_price_cents, sale_price_cents, quantity, unit, package_size, "
+        " active, sold_by_weight, package_name, pieces_per_package, package_barcode, "
+        " package_cost_cents, is_quick_item, restock_days, last_restocked_at) "
+        "VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"));
+    query.addBindValue(id);
+    query.addBindValue(barcodeVariant(product.barcode));
+    query.addBindValue(product.name);
+    query.addBindValue(product.costPriceCents);
+    query.addBindValue(product.salePriceCents);
+    query.addBindValue(quantity);
+    query.addBindValue(product.unit);
+    query.addBindValue(product.packageSize);
+    query.addBindValue(product.active ? 1 : 0);
+    query.addBindValue(product.soldByWeight ? 1 : 0);
+    query.addBindValue(packageNameOrDefault(product.packageName));
+    query.addBindValue(piecesPerPackageOrOne(product.piecesPerPackage));
+    query.addBindValue(barcodeVariant(product.packageBarcode));
+    query.addBindValue(product.packageCostCents);
+    query.addBindValue(product.isQuickItem ? 1 : 0);
+    query.addBindValue(product.restockDays);
+    query.addBindValue(lastRestockedOrDefault(product.lastRestockedAt));
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(), QStringLiteral("ProductRepository::insertWithId"));
+        return 0;
+    }
+    return id;
+}
+
+int ProductRepository::insertWithNegativeId(const core::Product& product)
+{
+    QSqlQuery minQuery(m_db.handle());
+    int nextId = -1;
+    if (minQuery.exec(QStringLiteral("SELECT MIN(id) FROM products WHERE id < 0"))
+        && minQuery.next() && !minQuery.value(0).isNull()) {
+        nextId = minQuery.value(0).toInt() - 1;
+    }
+    // Quantity stays zero here: the caller records the opening/restock movement,
+    // which is what the products trigger reads to make quantity real.
+    return insertWithId(product, nextId, 0);
+}
+
+bool ProductRepository::update(const core::Product& product)
+{
+    QSqlQuery query(m_db.handle());
+    query.prepare(QStringLiteral(
+        "UPDATE products SET "
+        "barcode = ?, name = ?, cost_price_cents = ?, sale_price_cents = ?, "
+        "unit = ?, package_size = ?, active = ?, sold_by_weight = ?, "
+        "package_name = ?, pieces_per_package = ?, package_barcode = ?, "
+        "package_cost_cents = ?, is_quick_item = ?, restock_days = ?, "
+        "last_restocked_at = ? "
+        "WHERE id = ?"));
+    query.addBindValue(barcodeVariant(product.barcode));
+    query.addBindValue(product.name);
+    query.addBindValue(product.costPriceCents);
+    query.addBindValue(product.salePriceCents);
+    query.addBindValue(product.unit);
+    query.addBindValue(product.packageSize);
+    query.addBindValue(product.active ? 1 : 0);
+    query.addBindValue(product.soldByWeight ? 1 : 0);
+    query.addBindValue(packageNameOrDefault(product.packageName));
+    query.addBindValue(piecesPerPackageOrOne(product.piecesPerPackage));
+    query.addBindValue(barcodeVariant(product.packageBarcode));
+    query.addBindValue(product.packageCostCents);
+    query.addBindValue(product.isQuickItem ? 1 : 0);
+    query.addBindValue(product.restockDays);
+    query.addBindValue(lastRestockedOrDefault(product.lastRestockedAt));
+    query.addBindValue(product.id);
+    if (!query.exec()) {
+        m_db.recordError(query.lastError(), QStringLiteral("ProductRepository::update"));
+        return false;
+    }
+    // SQLite can report zero changed rows for an update that writes the same
+    // values. The row still exists, which is the contract the caller cares about.
+    return query.numRowsAffected() > 0 || findById(product.id).has_value();
+}
+
+bool ProductRepository::remapId(int oldId, int newId)
+{
+    if (oldId == newId) {
+        return true;
+    }
+    const std::optional<core::Product> old = findById(oldId);
+    if (!old.has_value()) {
+        // A retry after the row was already moved is not a failure.
+        return findById(newId).has_value();
+    }
+
+    // The old row is deleted before the new one is written, so a UNIQUE barcode
+    // never exists twice. Child rows are repointed immediately afterwards; the
+    // deferred check is what lets both happen inside one transaction.
+    QSqlQuery pragma(m_db.handle());
+    if (!pragma.exec(QStringLiteral("PRAGMA defer_foreign_keys = ON"))) {
+        m_db.recordError(pragma.lastError(),
+                         QStringLiteral("ProductRepository::remapId(defer)"));
+        return false;
+    }
+
+    QSqlQuery remove(m_db.handle());
+    remove.prepare(QStringLiteral("DELETE FROM products WHERE id = ?"));
+    remove.addBindValue(oldId);
+    if (!remove.exec()) {
+        m_db.recordError(remove.lastError(),
+                         QStringLiteral("ProductRepository::remapId(delete)"));
+        return false;
+    }
+
+    core::Product moved = *old;
+    moved.id = newId;
+    if (findById(newId).has_value()) {
+        if (!update(moved)) {
+            return false;
+        }
+        QSqlQuery quantity(m_db.handle());
+        quantity.prepare(QStringLiteral("UPDATE products SET quantity = ? WHERE id = ?"));
+        quantity.addBindValue(old->quantity);
+        quantity.addBindValue(newId);
+        if (!quantity.exec()) {
+            m_db.recordError(quantity.lastError(),
+                             QStringLiteral("ProductRepository::remapId(quantity)"));
+            return false;
+        }
+    } else if (insertWithId(moved, newId, old->quantity) == 0) {
+        return false;
+    }
+
+    const char* const kProductReferenceTables[] = {
+        "sale_items",
+        "customer_transaction_items",
+        "stock_movements",
+        "occasion_offers",
+        "purchase_items",
+        "supplier_return_items",
+    };
+    for (const char* table : kProductReferenceTables) {
+        QSqlQuery move(m_db.handle());
+        move.prepare(QStringLiteral("UPDATE %1 SET product_id = ? WHERE product_id = ?")
+                         .arg(QLatin1String(table)));
+        move.addBindValue(newId);
+        move.addBindValue(oldId);
+        if (!move.exec()) {
+            m_db.recordError(
+                move.lastError(),
+                QStringLiteral("ProductRepository::remapId(%1)").arg(QLatin1String(table)));
+            return false;
+        }
+    }
+    return true;
+}
+
 std::vector<core::Product> ProductRepository::findQuickItems() const
 {
     std::vector<core::Product> products;

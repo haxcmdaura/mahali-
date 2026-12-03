@@ -182,6 +182,10 @@ void SyncTest::errorClassForStatus()
     QCOMPARE(SyncProtocol::errorClassForStatus(404), SyncErrorClass::Permanent);
     QCOMPARE(SyncProtocol::errorClassForStatus(500), SyncErrorClass::Retry);
     QCOMPARE(SyncProtocol::errorClassForStatus(503), SyncErrorClass::Retry);
+    // The PC rate-limiter answers 429; dropping the batch as "permanent" would
+    // lose money, so it is a retry.
+    QCOMPARE(SyncProtocol::errorClassForStatus(429), SyncErrorClass::Retry);
+    QCOMPARE(SyncProtocol::errorClassForStatus(408), SyncErrorClass::Retry);
     QCOMPARE(SyncProtocol::errorClassForStatus(0), SyncErrorClass::Network);
     // 1xx is an informational response with no final status — the server has
     // not answered, and re-sending will get the same non-answer. Permanent.

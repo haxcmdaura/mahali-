@@ -36,6 +36,9 @@ SyncSendResult SyncClient::sendBatch(const QUrl& endpoint, const QByteArray& hma
 
     QNetworkAccessManager manager;
     QNetworkRequest request(endpoint);
+    // A dead PC or a half-open TCP connection must never wedge the caller.
+    // Callers run this off the UI thread, but a timeout also bounds that worker.
+    request.setTransferTimeout(15000);
     request.setHeader(QNetworkRequest::ContentTypeHeader, QStringLiteral("application/json"));
     request.setRawHeader("X-Mahali-Signature", signature.toHex());
 
@@ -46,6 +49,8 @@ SyncSendResult SyncClient::sendBatch(const QUrl& endpoint, const QByteArray& hma
 
     const int status = reply->attribute(QNetworkRequest::HttpStatusCodeAttribute).toInt();
     const QByteArray responseBody = reply->readAll();
+    const QByteArray responseSignature = QByteArray::fromHex(
+        reply->rawHeader(app::network::kResponseSignatureHeader));
     const auto networkError = reply->error();
     const QString networkErrorText = reply->errorString();
     reply->deleteLater();
@@ -53,6 +58,16 @@ SyncSendResult SyncClient::sendBatch(const QUrl& endpoint, const QByteArray& hma
     if (networkError != QNetworkReply::NoError && status == 0) {
         result.errorClass = SyncErrorClass::Network;
         result.message = networkErrorText;
+        return result;
+    }
+
+    // Never trust an unsigned reply: a LAN attacker could otherwise return a
+    // fake ACK (or fake rejection) for every queued sale.
+    if (!SyncProtocol::constantTimeEquals(
+            responseSignature, SyncProtocol::hmacSha256(responseBody, hmacKey))) {
+        result.delivered = true;
+        result.errorClass = SyncErrorClass::Network;
+        result.message = QStringLiteral("invalid server response signature");
         return result;
     }
 

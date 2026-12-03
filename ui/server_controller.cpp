@@ -4,8 +4,13 @@
 #include <QDateTime>
 #include <QDebug>
 #include <QHostAddress>
+#include <QMetaObject>
 #include <QNetworkInterface>
 #include <QSqlQuery>
+#include <QThread>
+
+#include <exception>
+#include <utility>
 
 #include "data/cash_movement_repository.h"
 #include "data/cash_session_repository.h"
@@ -14,16 +19,90 @@
 
 namespace app::ui {
 
+ServerControllerWorker::ServerControllerWorker(QString databasePath, QByteArray hmacKey)
+    : m_databasePath(std::move(databasePath))
+    , m_hmacKey(std::move(hmacKey))
+{
+}
+
+ServerControllerWorker::~ServerControllerWorker()
+{
+    stop();
+}
+
+quint16 ServerControllerWorker::startAt(quint16 port)
+{
+    if (m_port != 0) {
+        return m_port;
+    }
+    try {
+        if (!m_db) {
+            m_db = std::make_unique<app::data::Database>(
+                m_databasePath, app::data::DatabaseMode::Server);
+        }
+        if (!m_server) {
+            m_server = std::make_unique<network::SyncServer>(*m_db, m_hmacKey);
+            connect(m_server.get(), &network::SyncServer::syncApplied, this,
+                    &ServerControllerWorker::syncApplied);
+        }
+    } catch (const std::exception& error) {
+        emit message(QString::fromUtf8(error.what()));
+        return 0;
+    }
+
+    const quint16 bound = m_server->server().listen(QHostAddress::Any, port);
+    if (bound != 0) {
+        m_port = bound;
+    }
+    return bound;
+}
+
+void ServerControllerWorker::stop()
+{
+    if (m_server) {
+        m_server->server().disconnect();
+    }
+    m_port = 0;
+    // Release the thread-local SQLite connection while we are still on the
+    // server thread; the Database destructor must not run on the GUI thread.
+    m_server.reset();
+    m_db.reset();
+}
+
 ServerController::ServerController(app::data::Database& db, const QByteArray& hmacKey, QObject* parent)
     : QObject(parent)
     , m_db(db)
     , m_hmacKey(hmacKey)
-    , m_server(db, hmacKey)
 {
     m_statsTimer.setInterval(2000);
     connect(&m_statsTimer, &QTimer::timeout, this, &ServerController::refreshStats);
-    connect(&m_server, &network::SyncServer::syncApplied,
-            this, &ServerController::syncApplied);
+
+    m_serverThread = new QThread(this);
+    m_serverThread->setObjectName(QStringLiteral("MahaliSyncServer"));
+    m_worker = new ServerControllerWorker(db.filePath(), hmacKey);
+    m_worker->moveToThread(m_serverThread);
+    // Standard Qt lifetime: the worker is destroyed on its own thread when the
+    // thread's event loop finishes, never from the GUI thread.
+    connect(m_serverThread, &QThread::finished, m_worker, &QObject::deleteLater);
+    connect(m_worker, &ServerControllerWorker::syncApplied, this,
+            &ServerController::syncApplied, Qt::QueuedConnection);
+    connect(m_worker, &ServerControllerWorker::message, this,
+            &ServerController::message, Qt::QueuedConnection);
+    m_serverThread->start();
+}
+
+ServerController::~ServerController()
+{
+    if (m_worker != nullptr && m_serverThread != nullptr
+        && m_serverThread->isRunning()) {
+        QMetaObject::invokeMethod(m_worker, "stop", Qt::BlockingQueuedConnection);
+    }
+    if (m_serverThread != nullptr) {
+        m_serverThread->quit();
+        m_serverThread->wait();
+    }
+    // deleted by the finished -> deleteLater connection above.
+    m_worker = nullptr;
 }
 
 quint16 ServerController::configuredPort(app::data::Database& db)
@@ -75,13 +154,24 @@ bool ServerController::startAt(quint16 port)
     if (m_port != 0) {
         return true; // already listening
     }
-    // Any == the shop LAN (plus loopback for tests). The store clock sits on one
-    // network; phones reach the PC by its LAN address.
-    m_port = m_server.server().listen(QHostAddress::Any, port);
-    if (m_port == 0) {
+    if (m_worker == nullptr || m_serverThread == nullptr
+        || !m_serverThread->isRunning()) {
         emit message(tr("تعذر تشغيل خادم المزامنة"));
         return false;
     }
+
+    quint16 bound = 0;
+    const bool invoked = QMetaObject::invokeMethod(
+        m_worker, "startAt", Qt::BlockingQueuedConnection,
+        Q_RETURN_ARG(quint16, bound), Q_ARG(quint16, port));
+    if (!invoked || bound == 0) {
+        emit message(tr("تعذر تشغيل خادم المزامنة"));
+        return false;
+    }
+
+    // Any == the shop LAN (plus loopback for tests). The store clock sits on one
+    // network; phones reach the PC by its LAN address.
+    m_port = bound;
     refreshStats();
     m_statsTimer.start();
     emit message(tr("خادم المزامنة يعمل على المنفذ %1").arg(m_port));
@@ -91,7 +181,10 @@ bool ServerController::startAt(quint16 port)
 void ServerController::stop()
 {
     m_statsTimer.stop();
-    m_server.server().disconnect();
+    if (m_worker != nullptr && m_serverThread != nullptr
+        && m_serverThread->isRunning()) {
+        QMetaObject::invokeMethod(m_worker, "stop", Qt::BlockingQueuedConnection);
+    }
     m_port = 0;
     refreshStats();
     emit message(tr("تم إيقاف خادم المزامنة"));

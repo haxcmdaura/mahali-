@@ -40,6 +40,7 @@ class RefundsPage;
 class ReportsPage;
 class SalesPage;
 class SettingsPage;
+class SupplierInvoicesPage;
 class SuppliersPage;
 class UsersPage;
 
@@ -90,6 +91,7 @@ public:
     ExpensesPage* expensesPage();
     OccasionsPage* occasionsPage();
     ReportsPage* reportsPage();
+    SupplierInvoicesPage* supplierInvoicesPage();
     SettingsPage* settingsPage();
     RefundsPage* refundsPage();
     AuditLogPage* auditLogPage();

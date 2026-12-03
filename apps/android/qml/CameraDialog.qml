@@ -3,6 +3,8 @@ import QtQuick.Controls
 import QtQuick.Controls.Material
 import QtQuick.Layouts
 import QtMultimedia
+import "components"
+import "theme"
 
 // Full-screen camera surface for supplier invoices.
 //
@@ -97,6 +99,10 @@ Popup {
         // camera may be activated.
         root.cameraAllowed = false
         camera.active = false
+        // Reattach the objects detached by onClosed before starting the camera
+        // again, so every open owns a fresh CaptureSession graph.
+        captureSession.camera = camera
+        captureSession.imageCapture = imageCapture
         backend.requestCameraPermission()
         // When permission is already granted the request answers synchronously;
         // otherwise the grant handler starts the camera when it is safe.
@@ -105,15 +111,24 @@ Popup {
     }
 
     // Critical on Android: never leave the native camera open behind a hidden
-    // popup or a paused application.
+    // popup or a paused application. Stopping the Camera is not always enough
+    // for Qt 6.5.3: its preview ImageReader can keep acquired images and abort
+    // the process once maxImages is reached. Detaching the Camera and
+    // ImageCapture from the CaptureSession drops those buffers too.
     onClosed: {
         root.capturing = false
         camera.active = false
+        captureSession.camera = null
+        captureSession.imageCapture = null
     }
 
     Component.onDestruction: {
         if (camera) {
             camera.active = false
+        }
+        if (captureSession) {
+            captureSession.camera = null
+            captureSession.imageCapture = null
         }
     }
 
@@ -167,6 +182,7 @@ Popup {
         }
 
         CaptureSession {
+            id: captureSession
             camera: camera
             imageCapture: imageCapture
             videoOutput: preview
@@ -212,17 +228,17 @@ Popup {
             anchors.margins: 16
             spacing: 8
 
-            Button {
+            AppButton {
                 Layout.fillWidth: true
+                kind: "secondary"
                 text: qsTr("Annuler")
                 onClicked: root.close()
             }
 
-            Button {
+            AppButton {
                 Layout.fillWidth: true
                 text: root.capturing ? qsTr("Enregistrement…")
                                      : qsTr("Prendre une photo")
-                highlighted: true
                 enabled: camera.active && !root.capturing
                          && (!backend.stillCaptureSafe
                              || imageCapture.readyForCapture)

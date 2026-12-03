@@ -9,6 +9,10 @@
 
 namespace app::network {
 
+// Every PC reply is HMAC-signed with the same shared key so a LAN attacker
+// cannot rewrite prices, stock, balances or invoice state in transit.
+inline constexpr char kResponseSignatureHeader[] = "X-Mahali-Response-Signature";
+
 enum class SyncErrorClass { None, Permanent, Retry, Network };
 
 struct SyncAck {
@@ -23,6 +27,9 @@ struct SyncAck {
 class SyncProtocol {
 public:
     static QByteArray hmacSha256(const QByteArray& payload, const QByteArray& key);
+    // Constant-time MAC comparison. A plain QByteArray::operator== can return
+    // on the first differing byte, which is a timing oracle for a network MAC.
+    static bool constantTimeEquals(const QByteArray& left, const QByteArray& right);
     static QByteArray serializeOp(const app::core::SyncOperation& op);
     static std::optional<app::core::SyncOperation> deserializeOp(const QJsonObject& json);
 
