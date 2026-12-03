@@ -13,125 +13,176 @@ ApplicationWindow {
     visible: true
     title: qsTr("Mahali")
 
+    property int currentPage: 0
+    readonly property int settingsPage: 7
+    readonly property var pageNames: [
+        qsTr("Vente"), qsTr("Produits"), qsTr("Clients"), qsTr("Factures"),
+        qsTr("Achats"), qsTr("Occasions"), qsTr("Réceptions"), qsTr("Réglages")
+    ]
+
     Material.theme: Theme.dark ? Material.Dark : Material.Light
     Material.accent: Theme.primary
     Material.primary: Theme.primary
+    Material.background: Theme.background
+    Material.foreground: Theme.onSurface
     color: Theme.background
 
-    StackLayout {
+    ColumnLayout {
         anchors.fill: parent
-        currentIndex: navigation.currentIndex
+        spacing: 0
 
-        PosPage {}
+        M3TopBar {
+            Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacingSmall
+            Layout.rightMargin: Theme.spacingSmall
+            Layout.topMargin: Theme.spacingSmall
+            Layout.bottomMargin: Theme.spacingSmall
+            subtitle: window.pageNames[window.currentPage] || backend.deviceName
+        }
 
-        ProductListPage {}
+        StackLayout {
+            id: pages
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+            currentIndex: window.currentPage
 
-        CustomerListPage {}
+            PosPage {}
 
-        InvoicesPage {}
+            ProductListPage {}
 
-        PurchasesPage {}
+            CustomerListPage {}
 
-        OccasionsPage {}
+            InvoicesPage {}
 
-        SupplierInvoicePage {}
+            PurchasesPage {}
 
-        SettingsPage {}
+            OccasionsPage {}
+
+            SupplierInvoicePage {}
+
+            SettingsPage {}
+        }
     }
 
-    footer: TabBar {
-        id: navigation
-        currentIndex: 0
-        Material.background: Theme.surface
-        Material.foreground: Theme.text
+    // Page change: a short fade keeps the switch feeling intentional without
+    // the cost (or jank) of a full page-slide animation on a busy till.
+    SequentialAnimation {
+        id: pageFade
+        NumberAnimation {
+            target: pages
+            property: "opacity"
+            from: 0.35
+            to: 1.0
+            duration: Theme.animationMedium
+            easing.type: Easing.OutCubic
+        }
+    }
 
+    Connections {
+        target: pages
+        function onCurrentIndexChanged() { pageFade.restart() }
+    }
+
+    footer: M3NavigationBar {
+        id: navigation
+        currentIndex: window.currentPage
+
+        onSelected: function(index) {
+            window.currentPage = index
+        }
+
+        onPlusClicked: plusMenu.open()
+    }
+
+    Popup {
+        id: plusMenu
+        parent: Overlay.overlay
+        width: Math.min(window.width - Theme.spacingLarge, 420)
+        height: 4 * 62 + Theme.spacingMedium * 2 + 36
+        x: Math.round((window.width - width) / 2)
+        y: window.height - height - 88
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 0
         background: Rectangle {
             color: Theme.surface
+            radius: Theme.radiusExtraLarge
+            border.width: 1
+            border.color: Theme.cardBorder
+        }
 
-            Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                height: 1
-                color: Theme.divider
+        contentItem: ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: Theme.spacingMedium
+            spacing: Theme.spacingTiny
+
+            Text {
+                Layout.fillWidth: true
+                Layout.bottomMargin: Theme.spacingSmall
+                text: qsTr("Plus d'outils")
+                color: Theme.textMuted
+                font.pixelSize: Theme.fontLabelLarge
+                font.weight: Theme.weightBold
             }
-        }
 
-        TabButton {
-            text: qsTr("Vente")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
-        }
+            Repeater {
+                model: [
+                    { glyph: "bag", label: qsTr("Achats"), page: 4 },
+                    { glyph: "sparkle", label: qsTr("Occasions"), page: 5 },
+                    { glyph: "camera", label: qsTr("Réceptions"), page: 6 },
+                    { glyph: "settings", label: qsTr("Réglages"), page: 7 }
+                ]
 
-        TabButton {
-            text: qsTr("Produits")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
-        }
+                ItemDelegate {
+                    Layout.fillWidth: true
+                    Layout.preferredHeight: 54
+                    padding: Theme.spacingSmall
 
-        TabButton {
-            text: qsTr("Clients")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
-        }
+                    onClicked: {
+                        window.currentPage = modelData.page
+                        plusMenu.close()
+                    }
 
-        TabButton {
-            text: qsTr("Factures")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
-        }
+                    contentItem: RowLayout {
+                        spacing: Theme.spacingMedium
 
-        TabButton {
-            text: qsTr("Achats")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
-        }
+                        Rectangle {
+                            Layout.preferredWidth: 40
+                            Layout.preferredHeight: 40
+                            radius: Theme.radiusMedium
+                            color: Theme.surfaceContainerHigh
 
-        TabButton {
-            text: qsTr("Occasions")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
-        }
+                            M3Icon {
+                                anchors.centerIn: parent
+                                width: 20
+                                height: 20
+                                kind: modelData.glyph
+                                color: Theme.onSurfaceVariant
+                            }
+                        }
 
-        TabButton {
-            text: qsTr("Réceptions")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
-        }
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.label
+                            color: Theme.onSurface
+                            font.pixelSize: Theme.fontBodyLarge
+                            font.weight: Theme.weightMedium
+                        }
 
-        TabButton {
-            text: qsTr("Réglages")
-            font.pixelSize: Theme.fontCaption
-            font.weight: checked ? Theme.weightBold : Theme.weightRegular
-            Material.foreground: checked ? Theme.primary : Theme.textMuted
-            leftPadding: 4
-            rightPadding: 4
+                        Text {
+                            text: "›"
+                            color: Theme.textMuted
+                            font.pixelSize: 22
+                        }
+                    }
+                }
+            }
         }
     }
 
     // First-run gate. It sits in the window overlay, not in the StackLayout, so
-    // the tab bar is covered until the owner chooses PC sync or standalone.
+    // the navigation bar is covered until the owner chooses PC sync or standalone.
     WelcomePage {
         id: welcomePage
         parent: Overlay.overlay
@@ -140,7 +191,7 @@ ApplicationWindow {
         z: 1000
 
         onChoosePc: {
-            navigation.currentIndex = navigation.count - 1 // Réglages is last
+            window.currentPage = window.settingsPage
             backend.completeSetup(false)
         }
 

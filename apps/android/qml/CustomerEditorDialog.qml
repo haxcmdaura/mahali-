@@ -97,7 +97,7 @@ Dialog {
     }
 
     header: ToolBar {
-        background: Rectangle { color: Theme.surface }
+        background: Rectangle { color: Theme.background }
 
         RowLayout {
             anchors.fill: parent

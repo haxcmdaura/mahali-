@@ -37,21 +37,6 @@ Page {
         saleDialog.open()
     }
 
-    header: ToolBar {
-        background: Rectangle { color: Theme.surface }
-
-        Label {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spacingMedium
-            anchors.rightMargin: Theme.spacingMedium
-            verticalAlignment: Text.AlignVCenter
-            text: qsTr("Factures")
-            font.bold: true
-            font.pixelSize: Theme.fontTitle
-            color: Theme.text
-        }
-    }
-
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -59,13 +44,29 @@ Page {
         TabBar {
             id: tabs
             Layout.fillWidth: true
+            Layout.leftMargin: Theme.spacingMedium
+            Layout.rightMargin: Theme.spacingMedium
+            Layout.topMargin: Theme.spacingSmall
+            Material.background: "transparent"
+
+            background: Rectangle {
+                color: Theme.surfaceContainerLow
+                radius: Theme.radiusPill
+                implicitHeight: 44
+            }
 
             TabButton {
                 text: qsTr("مبيعاتي")
+                font.pixelSize: Theme.fontLabelLarge
+                font.weight: checked ? Theme.weightBold : Theme.weightMedium
+                Material.foreground: checked ? Theme.primary : Theme.textMuted
             }
 
             TabButton {
                 text: qsTr("كل المتجر")
+                font.pixelSize: Theme.fontLabelLarge
+                font.weight: checked ? Theme.weightBold : Theme.weightMedium
+                Material.foreground: checked ? Theme.primary : Theme.textMuted
             }
         }
 
@@ -107,15 +108,12 @@ Page {
                         delegate: saleRowDelegate
                     }
 
-                    Label {
+                    EmptyState {
                         anchors.centerIn: parent
-                        width: parent.width - 48
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
                         visible: backend.localSales.length === 0
-                        text: qsTr("لا مبيعات بعد")
-                        opacity: 0.6
-                        font.pixelSize: 18
+                        icon: "receipt"
+                        title: qsTr("Aucune vente")
+                        description: qsTr("Les ventes enregistrées sur ce téléphone apparaîtront ici.")
                     }
                 }
             }
@@ -178,19 +176,18 @@ Page {
                         delegate: saleRowDelegate
                     }
 
-                    Label {
+                    EmptyState {
                         anchors.centerIn: parent
-                        width: parent.width - 48
-                        horizontalAlignment: Text.AlignHCenter
-                        wrapMode: Text.WordWrap
                         visible: backend.storeSales.length === 0
                                  && !backend.loadingStoreSales
-                        text: backend.lastError.length > 0
-                              ? qsTr("تعذر الاتصال — تحقق من Réglages")
-                              : qsTr("لم يتم التحميل بعد")
-                        color: backend.lastError.length > 0 ? Theme.error : Theme.text
-                        opacity: backend.lastError.length > 0 ? 1.0 : 0.6
-                        font.pixelSize: 18
+                        icon: backend.lastError.length > 0 ? "warning" : "cloud"
+                        title: backend.lastError.length > 0
+                               ? qsTr("Connexion impossible")
+                               : qsTr("Aucune vente chargée")
+                        description: backend.lastError.length > 0
+                                     ? qsTr("Vérifiez l'adresse du PC dans Réglages.")
+                                     : qsTr("Choisissez une période puis touchez Télécharger.")
+                        accent: backend.lastError.length > 0 ? Theme.error : Theme.primary
                     }
                 }
             }
@@ -200,59 +197,83 @@ Page {
     Component {
         id: saleRowDelegate
 
-        Rectangle {
+        Item {
             width: ListView.view.width
-            height: 72
-            color: saleMouse.pressed ? "#eef2ff" : "transparent"
-
-            RowLayout {
-                anchors.fill: parent
-                anchors.leftMargin: 16
-                anchors.rightMargin: 16
-                spacing: 8
-
-                ColumnLayout {
-                    Layout.fillWidth: true
-                    spacing: 2
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: modelData.receiptNumber && modelData.receiptNumber.length > 0
-                              ? modelData.receiptNumber
-                              : qsTr("بدون رقم")
-                        font.bold: true
-                        elide: Text.ElideRight
-                    }
-
-                    Label {
-                        Layout.fillWidth: true
-                        text: root.displayDate(modelData.createdAt)
-                              + "  ·  " + qsTr("%1 مقالة").arg(modelData.itemsCount)
-                        font.pixelSize: 12
-                        opacity: 0.6
-                        elide: Text.ElideRight
-                    }
-                }
-
-                Label {
-                    text: root.money(modelData.totalCents)
-                    font.bold: true
-                    color: Theme.primary
-                }
-            }
+            height: 92
 
             Rectangle {
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.bottom: parent.bottom
-                height: 1
-                color: Theme.divider
-            }
+                x: Theme.spacingSmall
+                y: 5
+                width: parent.width - Theme.spacingMedium
+                height: parent.height - 10
+                radius: Theme.radiusLarge
+                color: Theme.surfaceContainerLow
+                border.width: 1
+                border.color: Theme.cardBorder
 
-            MouseArea {
-                id: saleMouse
-                anchors.fill: parent
-                onClicked: root.openDetail(modelData)
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: root.openDetail(modelData)
+                }
+
+                RowLayout {
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacingSmall + 2
+                    spacing: Theme.spacingSmall
+
+                    Rectangle {
+                        Layout.preferredWidth: 42
+                        Layout.preferredHeight: 42
+                        radius: Theme.radiusMedium
+                        color: Theme.primaryContainer
+
+                        M3Icon {
+                            anchors.centerIn: parent
+                            width: 20
+                            height: 20
+                            kind: "receipt"
+                            color: Theme.onPrimaryContainer
+                        }
+                    }
+
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.receiptNumber && modelData.receiptNumber.length > 0
+                                  ? modelData.receiptNumber
+                                  : qsTr("Sans numéro")
+                            color: Theme.onSurface
+                            font.pixelSize: Theme.fontBodyMedium
+                            font.weight: Theme.weightBold
+                            elide: Text.ElideRight
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: root.displayDate(modelData.createdAt)
+                                  + "  ·  " + qsTr("%1 article(s)").arg(modelData.itemsCount)
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontLabelSmall
+                            elide: Text.ElideRight
+                        }
+                    }
+
+                    Text {
+                        text: root.money(modelData.totalCents)
+                        color: Theme.primary
+                        font.pixelSize: Theme.fontBodyLarge
+                        font.weight: Theme.weightBold
+                    }
+
+                    Text {
+                        text: "›"
+                        color: Theme.textMuted
+                        font.pixelSize: 22
+                    }
+                }
             }
         }
     }

@@ -170,7 +170,7 @@ Dialog {
     }
 
     header: ToolBar {
-        background: Rectangle { color: Theme.surface }
+        background: Rectangle { color: Theme.background }
 
         RowLayout {
             anchors.fill: parent
@@ -225,10 +225,21 @@ Dialog {
                     }
 
                     AppButton {
-                        kind: "secondary"
-                        text: qsTr("Scanner")
-                        implicitWidth: 96
+                        kind: "tonal"
+                        text: ""
+                        implicitWidth: 54
+                        implicitHeight: 54
+                        pill: true
+                        Accessible.name: qsTr("Scanner")
                         onClicked: barcodeScanner.openScanner()
+
+                        M3Icon {
+                            anchors.centerIn: parent
+                            width: 22
+                            height: 22
+                            kind: "camera"
+                            color: Theme.onSecondaryContainer
+                        }
                     }
                 }
 

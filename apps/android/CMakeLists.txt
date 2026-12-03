@@ -18,7 +18,7 @@ if(NOT CMAKE_BUILD_TYPE AND NOT CMAKE_CONFIGURATION_TYPES)
     message(STATUS "mahali-android: CMAKE_BUILD_TYPE defaulted to Release")
 endif()
 
-find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Bluetooth Concurrent)
+find_package(Qt6 REQUIRED COMPONENTS Quick QuickControls2 Multimedia Bluetooth)
 
 # Barcode/QR decoding. zxing-cpp is built as a static library and linked into the
 # phone binary; the app only needs its reader, not the writer/examples/tests.
@@ -56,6 +56,10 @@ qt_add_qml_module(mahali-android
         qml/components/AppCard.qml
         qml/components/AppTextField.qml
         qml/components/BarcodeScanner.qml
+        qml/components/EmptyState.qml
+        qml/components/M3Icon.qml
+        qml/components/M3NavigationBar.qml
+        qml/components/M3TopBar.qml
         qml/PosPage.qml
         qml/ProductListPage.qml
         qml/ProductEditorDialog.qml
@@ -110,6 +114,5 @@ target_link_libraries(mahali-android
         Qt6::QuickControls2
         Qt6::Multimedia
         Qt6::Bluetooth
-        Qt6::Concurrent
         Qt6::Sql
         ZXing::ZXing)

@@ -39,7 +39,7 @@ Page {
     }
 
     header: ToolBar {
-        background: Rectangle { color: Theme.surface }
+        background: Rectangle { color: Theme.background }
 
         leftPadding: Theme.spacingMedium
         rightPadding: Theme.spacingMedium
@@ -61,15 +61,30 @@ Page {
                 }
 
                 AppButton {
-                    kind: "secondary"
-                    text: qsTr("Scanner")
-                    implicitWidth: 96
+                    kind: "tonal"
+                    text: ""
+                    implicitWidth: 54
+                    implicitHeight: 54
+                    pill: true
+                    Accessible.name: qsTr("Scanner")
                     onClicked: barcodeScanner.openScanner()
+
+                    M3Icon {
+                        anchors.centerIn: parent
+                        width: 24
+                        height: 24
+                        kind: "camera"
+                        color: Theme.onSecondaryContainer
+                    }
                 }
 
                 AppButton {
-                    text: qsTr("Ajouter")
-                    implicitWidth: 104
+                    text: "＋"
+                    font.pixelSize: 22
+                    implicitWidth: 54
+                    implicitHeight: 54
+                    pill: true
+                    Accessible.name: qsTr("Ajouter")
                     onClicked: editor.openNew()
                 }
             }
@@ -152,121 +167,211 @@ Page {
     ListView {
         id: productList
         anchors.fill: parent
+        anchors.topMargin: Theme.spacingSmall
+        anchors.bottomMargin: Theme.spacingSmall
         clip: true
         model: root.visibleProducts
         spacing: 0
 
-        delegate: Item {
-            width: ListView.view.width
-            height: card.implicitHeight + Theme.spacingSmall * 2
+        delegate: SwipeDelegate {
+            id: swipe
 
-            AppCard {
-                id: card
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.margins: Theme.spacingSmall
+            width: ListView.view.width
+            height: 106
+            padding: 0
+            background: null
+
+            contentItem: Rectangle {
+                x: Theme.spacingSmall
+                y: 5
+                width: swipe.width - Theme.spacingMedium
+                height: swipe.height - 10
+                radius: Theme.radiusLarge
+                color: Theme.surfaceContainerLow
+                border.width: 1
+                border.color: Theme.cardBorder
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: editor.openFor(modelData)
+                }
 
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spacingSmall
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacingSmall + 2
+                    spacing: Theme.spacingSmall + 2
 
-                    Item {
+                    Rectangle {
+                        Layout.preferredWidth: 46
+                        Layout.preferredHeight: 46
+                        radius: Theme.radiusMedium
+                        color: Theme.primaryContainer
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: (modelData.name || "?").substring(0, 1).toUpperCase()
+                            color: Theme.onPrimaryContainer
+                            font.pixelSize: Theme.fontTitleMedium
+                            font.weight: Theme.weightBold
+                        }
+                    }
+
+                    ColumnLayout {
                         Layout.fillWidth: true
-                        implicitHeight: textColumn.implicitHeight
+                        spacing: 2
 
-                        ColumnLayout {
-                            id: textColumn
-                            anchors.fill: parent
-                            spacing: Theme.spacingTiny
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingSmall
 
-                            RowLayout {
+                            Text {
                                 Layout.fillWidth: true
-                                spacing: Theme.spacingSmall
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: modelData.name
-                                    font.bold: true
-                                    font.pixelSize: Theme.fontBody
-                                    color: Theme.text
-                                    elide: Text.ElideRight
-                                }
-
-                                Rectangle {
-                                    visible: modelData.id < 0
-                                    color: Theme.dark ? "#3B2F17" : "#FFF3CD"
-                                    radius: Theme.radiusSmall
-                                    implicitHeight: 22
-                                    implicitWidth: unsyncedLabel.implicitWidth + 12
-
-                                    Label {
-                                        id: unsyncedLabel
-                                        anchors.centerIn: parent
-                                        text: qsTr("Non synchronisé")
-                                        color: Theme.warning
-                                        font.pixelSize: 9
-                                        font.bold: true
-                                    }
-                                }
+                                text: modelData.name
+                                color: Theme.onSurface
+                                font.pixelSize: Theme.fontBodyLarge
+                                font.weight: Theme.weightBold
+                                elide: Text.ElideRight
                             }
 
-                            Label {
-                                Layout.fillWidth: true
-                                text: (modelData.barcode || "—")
-                                      + "  ·  " + root.money(modelData.salePriceCents)
+                            Rectangle {
+                                visible: modelData.id < 0
+                                color: Theme.warningContainer
+                                radius: Theme.radiusPill
+                                implicitHeight: 22
+                                implicitWidth: unsyncedLabel.implicitWidth + 14
+
+                                Text {
+                                    id: unsyncedLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("Non synchronisé")
+                                    color: Theme.onWarningContainer
+                                    font.pixelSize: 9
+                                    font.weight: Theme.weightBold
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: (modelData.barcode || "—")
+                                  + "  ·  "
+                                  + (modelData.soldByWeight
+                                     ? qsTr("%1 g").arg(modelData.quantity || 0)
+                                     : qsTr("%1 en stock").arg(modelData.quantity || 0))
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontLabelSmall
+                            elide: Text.ElideRight
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingSmall
+
+                            Text {
+                                text: root.money(modelData.salePriceCents)
                                       + (modelData.soldByWeight ? " /kg" : "")
-                                      + "  ·  " + root.stockText(modelData)
-                                font.pixelSize: Theme.fontCaption
-                                color: Theme.textMuted
-                                elide: Text.ElideRight
+                                color: Theme.primary
+                                font.pixelSize: Theme.fontBodyMedium
+                                font.weight: Theme.weightBold
                             }
 
-                            Label {
-                                Layout.fillWidth: true
+                            Rectangle {
                                 visible: modelData.active === false
-                                         || modelData.isQuickItem === true
-                                text: (modelData.active === false ? qsTr("Inactif")
-                                                                  : qsTr("Actif"))
-                                      + (modelData.isQuickItem === true
-                                         ? qsTr("  ·  Article rapide") : "")
-                                font.pixelSize: 10
-                                color: Theme.textMuted
-                                elide: Text.ElideRight
+                                color: Theme.surfaceVariant
+                                radius: Theme.radiusPill
+                                implicitHeight: 20
+                                implicitWidth: 54
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("Inactif")
+                                    color: Theme.textMuted
+                                    font.pixelSize: 9
+                                }
                             }
+
+                            Rectangle {
+                                visible: modelData.isQuickItem === true
+                                color: Theme.secondaryContainer
+                                radius: Theme.radiusPill
+                                implicitHeight: 20
+                                implicitWidth: 76
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: qsTr("Article rapide")
+                                    color: Theme.onSecondaryContainer
+                                    font.pixelSize: 9
+                                }
+                            }
+                        }
+                    }
+
+                    Rectangle {
+                        Layout.preferredWidth: 38
+                        Layout.preferredHeight: 38
+                        radius: 19
+                        color: Theme.primaryContainer
+
+                        Text {
+                            anchors.centerIn: parent
+                            text: "+"
+                            color: Theme.onPrimaryContainer
+                            font.pixelSize: 22
+                            font.weight: Theme.weightBold
                         }
 
                         MouseArea {
                             anchors.fill: parent
-                            onClicked: editor.openFor(modelData)
+                            onClicked: root.openRestock(modelData)
                         }
                     }
+                }
+            }
 
-                    AppButton {
-                        implicitWidth: 52
-                        implicitHeight: 52
-                        text: "+"
-                        font.pixelSize: 24
-                        Accessible.name: qsTr("Réapprovisionner")
-                        onClicked: root.openRestock(modelData)
+            swipe.right: Rectangle {
+                width: 88
+                anchors.right: parent.right
+                height: swipe.height
+                color: Theme.primary
+                radius: Theme.radiusLarge
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 2
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: "＋"
+                        color: Theme.onPrimary
+                        font.pixelSize: 20
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: qsTr("Stock")
+                        color: Theme.onPrimary
+                        font.pixelSize: Theme.fontLabelSmall
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: {
+                        swipe.close()
+                        root.openRestock(modelData)
                     }
                 }
             }
         }
     }
 
-    Label {
+    EmptyState {
         anchors.centerIn: parent
-        width: parent.width - 48
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.WordWrap
-        color: Theme.textMuted
-        font.pixelSize: Theme.fontBody
-        text: searchField.text.trim().length > 0
-              ? qsTr("Aucun produit ne correspond à la recherche.")
-              : qsTr("Aucun produit. Appuyez sur « Ajouter » pour en créer un.")
         visible: productList.count === 0
+        icon: "box"
+        title: searchField.text.trim().length > 0
+               ? qsTr("Aucun produit trouvé")
+               : qsTr("Catalogue vide")
+        description: searchField.text.trim().length > 0
+                     ? qsTr("Essayez un autre nom ou scannez le code-barres.")
+                     : qsTr("Ajoutez un produit pour commencer le catalogue.")
     }
 
     function openRestock(product) {

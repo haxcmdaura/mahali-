@@ -29,22 +29,6 @@ Page {
 
     background: Rectangle { color: Theme.background }
 
-    header: ToolBar {
-        background: Rectangle { color: Theme.surface }
-
-        Label {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spacingMedium
-            anchors.rightMargin: Theme.spacingMedium
-            verticalAlignment: Text.AlignVCenter
-            text: qsTr("Réglages")
-            font.bold: true
-            font.pixelSize: Theme.fontTitle
-            color: Theme.text
-            elide: Text.ElideRight
-        }
-    }
-
     ScrollView {
         id: scroll
         anchors.fill: parent

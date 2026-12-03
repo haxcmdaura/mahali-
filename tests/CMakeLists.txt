@@ -202,4 +202,16 @@ target_link_libraries(tst_android_backend
 if(TARGET Qt${QT_VERSION_MAJOR}::Multimedia)
     target_link_libraries(tst_android_backend PRIVATE Qt${QT_VERSION_MAJOR}::Multimedia)
 endif()
+if(ANDROID)
+    # The Android test target compiles the real backend, including its
+    # Bluetooth printer and ZXing scanner branches. Resolve Bluetooth in this
+    # directory too (Qt imported targets are directory-scoped) and link the
+    # same optional modules the phone target uses so a Qt Creator "build all"
+    # succeeds.
+    find_package(Qt${QT_VERSION_MAJOR} REQUIRED COMPONENTS Bluetooth)
+    target_link_libraries(tst_android_backend PRIVATE Qt${QT_VERSION_MAJOR}::Bluetooth)
+    if(TARGET ZXing::ZXing)
+        target_link_libraries(tst_android_backend PRIVATE ZXing::ZXing)
+    endif()
+endif()
 add_test(NAME android_backend COMMAND tst_android_backend)

@@ -11,7 +11,7 @@ Page {
     background: Rectangle { color: Theme.background }
 
     header: ToolBar {
-        background: Rectangle { color: Theme.surface }
+        background: Rectangle { color: Theme.background }
 
         Label {
             anchors.fill: parent

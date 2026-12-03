@@ -42,6 +42,7 @@ Popup {
     function stopScanner() {
         root.scanning = false
         backend.stopBarcodeScan()
+        camera.torchMode = Camera.TorchOff
         camera.active = false
         captureSession.camera = null
         captureSession.videoOutput = null
@@ -82,6 +83,28 @@ Popup {
             id: preview
             anchors.fill: parent
             fillMode: VideoOutput.PreserveAspectCrop
+        }
+
+        // Camera and CaptureSession must live inside the same content item as
+        // VideoOutput. Declaring them as direct Popup children left the preview
+        // surface black on Android even though frames were arriving.
+        Camera {
+            id: camera
+            active: false
+            focusMode: Camera.FocusModeAuto
+            torchMode: Camera.TorchOff
+
+            onErrorOccurred: function(error, message) {
+                root.cameraError = message
+                root.scanning = false
+                camera.active = false
+            }
+        }
+
+        CaptureSession {
+            id: captureSession
+            camera: camera
+            videoOutput: preview
         }
 
         // Dim everything except the framing window; the laser line makes the
@@ -134,7 +157,7 @@ Popup {
 
         Label {
             anchors.top: parent.top
-            anchors.topMargin: Theme.spacingLarge
+            anchors.topMargin: 76
             anchors.horizontalCenter: parent.horizontalCenter
             width: parent.width - Theme.spacingLarge * 2
             horizontalAlignment: Text.AlignHCenter
@@ -160,31 +183,49 @@ Popup {
         }
 
         AppButton {
+            anchors.left: parent.left
+            anchors.top: parent.top
+            anchors.margins: Theme.spacingMedium
+            kind: camera.torchMode === Camera.TorchOn ? "primary" : "secondary"
+            text: ""
+            implicitWidth: 46
+            implicitHeight: 46
+            pill: true
+            Accessible.name: qsTr("Lampe")
+            onClicked: camera.torchMode = camera.torchMode === Camera.TorchOn
+                                                        ? Camera.TorchOff
+                                                        : Camera.TorchOn
+
+            M3Icon {
+                anchors.centerIn: parent
+                width: 20
+                height: 20
+                kind: "flash"
+                color: camera.torchMode === Camera.TorchOn
+                       ? Theme.onPrimary : Theme.primary
+            }
+        }
+
+        AppButton {
             anchors.right: parent.right
             anchors.top: parent.top
             anchors.margins: Theme.spacingMedium
             kind: "secondary"
-            text: qsTr("Fermer")
+            text: ""
+            implicitWidth: 46
+            implicitHeight: 46
+            pill: true
+            Accessible.name: qsTr("Fermer")
             onClicked: root.close()
+
+            M3Icon {
+                anchors.centerIn: parent
+                width: 20
+                height: 20
+                kind: "close"
+                color: Theme.onSurfaceVariant
+            }
         }
-    }
-
-    Camera {
-        id: camera
-        active: false
-        focusMode: Camera.FocusModeAuto
-
-        onErrorOccurred: function(error, message) {
-            root.cameraError = message
-            root.scanning = false
-            camera.active = false
-        }
-    }
-
-    CaptureSession {
-        id: captureSession
-        camera: camera
-        videoOutput: preview
     }
 
     // VideoOutput.videoSink can become available one frame after the camera
@@ -207,6 +248,7 @@ Popup {
             }
             root.cameraError = ""
             if (root.opened && Qt.application.state === Qt.ApplicationActive) {
+                camera.torchMode = Camera.TorchOn
                 camera.active = true
                 root.startScanning()
             }
@@ -230,6 +272,7 @@ Popup {
         function onStateChanged(state) {
             if (state === Qt.ApplicationActive && root.opened
                     && root.cameraAllowed && !camera.active) {
+                camera.torchMode = Camera.TorchOn
                 camera.active = true
                 root.startScanning()
             } else if (state !== Qt.ApplicationActive) {

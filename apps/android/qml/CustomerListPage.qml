@@ -40,7 +40,7 @@ Page {
     }
 
     header: ToolBar {
-        background: Rectangle { color: Theme.surface }
+        background: Rectangle { color: Theme.background }
 
         leftPadding: Theme.spacingMedium
         rightPadding: Theme.spacingMedium
@@ -62,8 +62,12 @@ Page {
                 }
 
                 AppButton {
-                    text: qsTr("Ajouter")
-                    implicitWidth: 104
+                    text: "＋"
+                    font.pixelSize: 22
+                    implicitWidth: 54
+                    implicitHeight: 54
+                    pill: true
+                    Accessible.name: qsTr("Ajouter")
                     onClicked: editor.openNew()
                 }
             }
@@ -105,113 +109,179 @@ Page {
     ListView {
         id: customerList
         anchors.fill: parent
+        anchors.topMargin: Theme.spacingSmall
+        anchors.bottomMargin: Theme.spacingSmall
         clip: true
         model: root.visibleCustomers
+        spacing: 0
 
-        delegate: Item {
+        delegate: SwipeDelegate {
+            id: swipe
+
             width: ListView.view.width
-            height: card.implicitHeight + Theme.spacingSmall * 2
+            height: 98
+            padding: 0
+            background: null
 
-            AppCard {
-                id: card
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.bottom: parent.bottom
-                anchors.margins: Theme.spacingSmall
+            contentItem: Rectangle {
+                x: Theme.spacingSmall
+                y: 5
+                width: swipe.width - Theme.spacingMedium
+                height: swipe.height - 10
+                radius: Theme.radiusLarge
+                color: Theme.surfaceContainerLow
+                border.width: 1
+                border.color: Theme.cardBorder
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: editor.openFor(modelData)
+                }
 
                 RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spacingSmall
+                    anchors.fill: parent
+                    anchors.margins: Theme.spacingSmall + 2
+                    spacing: Theme.spacingSmall + 2
 
-                    Item {
-                        Layout.fillWidth: true
-                        implicitHeight: textColumn.implicitHeight
+                    Rectangle {
+                        Layout.preferredWidth: 46
+                        Layout.preferredHeight: 46
+                        radius: 23
+                        color: Theme.secondaryContainer
 
-                        ColumnLayout {
-                            id: textColumn
-                            anchors.fill: parent
-                            spacing: Theme.spacingTiny
-
-                            RowLayout {
-                                Layout.fillWidth: true
-                                spacing: Theme.spacingSmall
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: modelData.name
-                                    font.bold: true
-                                    font.pixelSize: Theme.fontBody
-                                    color: Theme.text
-                                    elide: Text.ElideRight
-                                }
-
-                                Rectangle {
-                                    visible: modelData.id < 0
-                                    color: Theme.dark ? "#3B2F17" : "#FFF3CD"
-                                    radius: Theme.radiusSmall
-                                    implicitHeight: 22
-                                    implicitWidth: unsyncedLabel.implicitWidth + 12
-
-                                    Label {
-                                        id: unsyncedLabel
-                                        anchors.centerIn: parent
-                                        text: qsTr("Non synchronisé")
-                                        color: Theme.warning
-                                        font.pixelSize: 9
-                                        font.bold: true
-                                    }
-                                }
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: modelData.phone && modelData.phone.length > 0
-                                      ? modelData.phone : qsTr("Sans téléphone")
-                                color: Theme.textMuted
-                                font.pixelSize: Theme.fontCaption
-                                elide: Text.ElideRight
-                            }
-
-                            Label {
-                                Layout.fillWidth: true
-                                text: qsTr("Solde : %1").arg(root.money(modelData.balanceCents))
-                                font.bold: Number(modelData.balanceCents || 0) !== 0
-                                color: Number(modelData.balanceCents || 0) > 0
-                                       ? Theme.error
-                                       : (Number(modelData.balanceCents || 0) < 0
-                                          ? Theme.success : Theme.textMuted)
-                                font.pixelSize: Theme.fontCaption
-                            }
-                        }
-
-                        MouseArea {
-                            anchors.fill: parent
-                            onClicked: editor.openFor(modelData)
+                        Text {
+                            anchors.centerIn: parent
+                            text: (modelData.name || "?").substring(0, 1).toUpperCase()
+                            color: Theme.onSecondaryContainer
+                            font.pixelSize: Theme.fontTitleMedium
+                            font.weight: Theme.weightBold
                         }
                     }
 
-                    Label {
+                    ColumnLayout {
+                        Layout.fillWidth: true
+                        spacing: 2
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingSmall
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.name
+                                color: Theme.onSurface
+                                font.pixelSize: Theme.fontBodyLarge
+                                font.weight: Theme.weightBold
+                                elide: Text.ElideRight
+                            }
+
+                            Rectangle {
+                                visible: modelData.id < 0
+                                color: Theme.warningContainer
+                                radius: Theme.radiusPill
+                                implicitHeight: 22
+                                implicitWidth: unsyncedLabel.implicitWidth + 14
+
+                                Text {
+                                    id: unsyncedLabel
+                                    anchors.centerIn: parent
+                                    text: qsTr("Non synchronisé")
+                                    color: Theme.onWarningContainer
+                                    font.pixelSize: 9
+                                    font.weight: Theme.weightBold
+                                }
+                            }
+                        }
+
+                        Text {
+                            Layout.fillWidth: true
+                            text: modelData.phone && modelData.phone.length > 0
+                                  ? modelData.phone : qsTr("Sans téléphone")
+                            color: Theme.textMuted
+                            font.pixelSize: Theme.fontLabelSmall
+                            elide: Text.ElideRight
+                        }
+
+                        RowLayout {
+                            Layout.fillWidth: true
+                            spacing: Theme.spacingSmall
+
+                            Rectangle {
+                                color: Number(modelData.balanceCents || 0) > 0
+                                       ? Theme.errorContainer
+                                       : Theme.successContainer
+                                radius: Theme.radiusPill
+                                implicitHeight: 24
+                                implicitWidth: balanceText.implicitWidth + 18
+
+                                Text {
+                                    id: balanceText
+                                    anchors.centerIn: parent
+                                    text: qsTr("Solde %1").arg(root.money(modelData.balanceCents))
+                                    color: Number(modelData.balanceCents || 0) > 0
+                                           ? Theme.onErrorContainer
+                                           : Theme.onSuccessContainer
+                                    font.pixelSize: Theme.fontLabelSmall
+                                    font.weight: Theme.weightBold
+                                }
+                            }
+                        }
+                    }
+
+                    Text {
                         text: "›"
                         color: Theme.textMuted
                         font.pixelSize: 24
                     }
                 }
             }
+
+            swipe.right: Rectangle {
+                width: 88
+                anchors.right: parent.right
+                height: swipe.height
+                color: Theme.primary
+                radius: Theme.radiusLarge
+
+                ColumnLayout {
+                    anchors.centerIn: parent
+                    spacing: 2
+                    M3Icon {
+                        Layout.alignment: Qt.AlignHCenter
+                        Layout.preferredWidth: 20
+                        Layout.preferredHeight: 20
+                        kind: "edit"
+                        color: Theme.onPrimary
+                    }
+                    Text {
+                        Layout.alignment: Qt.AlignHCenter
+                        text: qsTr("Modifier")
+                        color: Theme.onPrimary
+                        font.pixelSize: Theme.fontLabelSmall
+                    }
+                }
+
+                MouseArea {
+                    anchors.fill: parent
+                    onClicked: {
+                        swipe.close()
+                        editor.openFor(modelData)
+                    }
+                }
+            }
         }
     }
 
-    Label {
+    EmptyState {
         anchors.centerIn: parent
-        width: parent.width - 48
-        horizontalAlignment: Text.AlignHCenter
-        wrapMode: Text.WordWrap
-        color: Theme.textMuted
-        font.pixelSize: Theme.fontBody
-        text: searchField.text.trim().length > 0
-              ? qsTr("Aucun client ne correspond à la recherche.")
-              : qsTr("Aucun client. Ajoutez-en un ou synchronisez depuis le PC.")
         visible: customerList.count === 0
+        icon: "person"
+        title: searchField.text.trim().length > 0
+               ? qsTr("Aucun client trouvé")
+               : qsTr("Aucun client")
+        description: searchField.text.trim().length > 0
+                     ? qsTr("Essayez un autre nom ou numéro de téléphone.")
+                     : qsTr("Ajoutez un client pour suivre ses dettes et paiements.")
     }
 
     CustomerEditorDialog {

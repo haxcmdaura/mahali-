@@ -77,21 +77,6 @@ Page {
         purchaseDialog.openFor(match.product, match.kind, match.piecesPerUnit)
     }
 
-    header: ToolBar {
-        background: Rectangle { color: Theme.surface }
-
-        Label {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spacingMedium
-            anchors.rightMargin: Theme.spacingMedium
-            verticalAlignment: Text.AlignVCenter
-            text: qsTr("Achats")
-            font.bold: true
-            font.pixelSize: Theme.fontTitle
-            color: Theme.text
-        }
-    }
-
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -191,15 +176,12 @@ Page {
                 }
             }
 
-            Label {
+            EmptyState {
                 anchors.centerIn: parent
-                width: parent.width - 48
-                horizontalAlignment: Text.AlignHCenter
-                wrapMode: Text.WordWrap
                 visible: purchaseList.count === 0
-                text: qsTr("Aucun achat enregistré sur ce téléphone.")
-                color: Theme.textMuted
-                font.pixelSize: Theme.fontBody
+                icon: "bag"
+                title: qsTr("Aucun achat")
+                description: qsTr("Scannez un code-barres pour enregistrer votre première réception.")
             }
         }
     }

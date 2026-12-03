@@ -21,6 +21,8 @@ Page {
     property bool printRequested: false
     property bool creditSaleCompleted: false
 
+    ListModel { id: cartModel }
+
     background: Rectangle { color: Theme.background }
 
     function money(cents) {
@@ -182,6 +184,15 @@ Page {
         return exact.concat(fuzzy).slice(0, 8)
     }
 
+    // Empty search shows the till's catalogue as a fast tap grid, the way
+    // Square/Shopify keep popular items one tap from checkout. A query narrows
+    // the same grid instead of opening a separate dropdown.
+    readonly property var browseProducts: {
+        if (searchField.text.trim().length > 0)
+            return root.visibleProducts
+        return backend.products.slice(0, 60)
+    }
+
     function addFirstMatch() {
         if (searchField.text.trim().length === 0)
             return
@@ -213,7 +224,6 @@ Page {
             }
         }
         searchField.text = text
-        searchField.forceActiveFocus()
     }
 
     function cartPayload() {
@@ -257,6 +267,7 @@ Page {
             root.printRequested = false
             clearCart()
             creditDialog.close()
+            cartSheet.close()
         } else {
             var message = backend.lastError.length > 0
                           ? backend.lastError
@@ -285,6 +296,7 @@ Page {
             clearCart()
             root.printRequested = false
             root.creditSaleCompleted = false
+            cartSheet.close()
             searchField.forceActiveFocus()
         } else {
             root.checkoutStatus = root.lastBackendStatus.length > 0
@@ -293,60 +305,9 @@ Page {
         }
     }
 
-    header: ToolBar {
-        background: Rectangle { color: Theme.surface }
-
-        RowLayout {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spacingMedium
-            anchors.rightMargin: Theme.spacingMedium
-            spacing: Theme.spacingSmall
-
-            Label {
-                Layout.fillWidth: true
-                verticalAlignment: Text.AlignVCenter
-                text: qsTr("Vente")
-                font.bold: true
-                font.pixelSize: Theme.fontTitle
-                color: Theme.text
-            }
-
-            Label {
-                visible: backend.currentOccasion.name !== undefined
-                         && backend.currentOccasion.name.length > 0
-                text: (backend.currentOccasion.icon || "")
-                      + " " + (backend.currentOccasion.name || "")
-                font.pixelSize: Theme.fontCaption
-                color: Theme.primary
-                elide: Text.ElideRight
-            }
-        }
-    }
-
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
-
-        Label {
-            id: syncIndicator
-            Layout.fillWidth: true
-            Layout.leftMargin: Theme.spacingMedium
-            Layout.rightMargin: Theme.spacingMedium
-            Layout.topMargin: Theme.spacingSmall
-            font.pixelSize: Theme.fontCaption
-            wrapMode: Text.WordWrap
-            text: backend.syncing
-                  ? qsTr("جاري المزامنة...")
-                  : backend.pendingCount > 0
-                    ? qsTr("غير متصل — %1 بيع في الانتظار").arg(backend.pendingCount)
-                    : qsTr("متزامن")
-            color: backend.syncing
-                   ? Theme.primary
-                   : backend.pendingCount > 0 ? Theme.warning : Theme.success
-            opacity: backend.syncing ? 1.0 : 0.85
-            Behavior on opacity { NumberAnimation { duration: Theme.animationMedium } }
-            Behavior on color { ColorAnimation { duration: Theme.animationMedium } }
-        }
 
         RowLayout {
             Layout.fillWidth: true
@@ -362,97 +323,20 @@ Page {
             }
 
             AppButton {
-                kind: "secondary"
-                text: qsTr("Scanner")
-                implicitWidth: 96
+                kind: "tonal"
+                text: ""
+                implicitWidth: 54
+                implicitHeight: 54
+                pill: true
+                Accessible.name: qsTr("Scanner un code-barres")
                 onClicked: barcodeScanner.openScanner()
-            }
-        }
 
-        Item {
-            Layout.fillWidth: true
-            Layout.preferredHeight: searchField.text.trim().length > 0
-                                    && root.visibleProducts.length > 0
-                                    ? Math.min(root.visibleProducts.length * 60
-                                               + Theme.spacingSmall * 4, 260)
-                                    : 0
-            visible: searchField.text.trim().length > 0 && root.visibleProducts.length > 0
-            clip: true
-
-            Rectangle {
-                anchors.fill: parent
-                anchors.margins: Theme.spacingSmall
-                radius: Theme.radiusMedium
-                color: Theme.surface
-                border.color: Theme.border
-
-                ListView {
-                    id: resultsList
-                    anchors.fill: parent
-                    anchors.margins: Theme.spacingSmall
-                    clip: true
-                    model: root.visibleProducts
-
-                    delegate: Rectangle {
-                        width: ListView.view.width
-                        height: 60
-                        color: resultMouse.pressed
-                               ? (Theme.dark ? "#26344A" : "#EEF2FF")
-                               : "transparent"
-                        radius: Theme.radiusSmall
-
-                        RowLayout {
-                            anchors.fill: parent
-                            anchors.leftMargin: 12
-                            anchors.rightMargin: 12
-                            spacing: 8
-
-                            ColumnLayout {
-                                Layout.fillWidth: true
-                                spacing: 2
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: modelData.name
-                                    font.bold: true
-                                    color: Theme.text
-                                    elide: Text.ElideRight
-                                }
-
-                                Label {
-                                    Layout.fillWidth: true
-                                    text: (modelData.barcode || "")
-                                          + "  ·  " + root.money(root.unitPriceCents(modelData))
-                                    font.pixelSize: Theme.fontCaption
-                                    color: Theme.textMuted
-                                    elide: Text.ElideRight
-                                }
-                            }
-
-                            Label {
-                                text: "+"
-                                font.pixelSize: 26
-                                color: Theme.primary
-                            }
-                        }
-
-                        Rectangle {
-                            anchors.left: parent.left
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            height: 1
-                            color: Theme.divider
-                        }
-
-                        MouseArea {
-                            id: resultMouse
-                            anchors.fill: parent
-                            onClicked: {
-                                root.addProduct(modelData)
-                                root.clearSearch()
-                            }
-                        }
-                    }
+                M3Icon {
+                    anchors.centerIn: parent
+                    width: 24
+                    height: 24
+                    kind: "camera"
+                    color: Theme.onSecondaryContainer
                 }
             }
         }
@@ -461,50 +345,269 @@ Page {
             Layout.fillWidth: true
             Layout.fillHeight: true
 
-            Rectangle {
+            GridView {
+                id: productGrid
                 anchors.fill: parent
-                anchors.margins: Theme.spacingSmall
-                radius: Theme.radiusLarge
-                color: Theme.surface
-                border.color: Theme.border
+                anchors.leftMargin: Theme.spacingMedium
+                anchors.rightMargin: Theme.spacingMedium
+                anchors.bottomMargin: cartFab.visible ? 92 : Theme.spacingMedium
+                clip: true
+                cellWidth: Math.max(150, Math.floor(width / (width > 620 ? 3 : 2)))
+                cellHeight: 172
+                model: root.browseProducts
+                visible: count > 0
+
+                delegate: Item {
+                    width: productGrid.cellWidth
+                    height: productGrid.cellHeight
+
+                    Rectangle {
+                        id: productCard
+                        anchors.fill: parent
+                        anchors.margins: Theme.spacingTiny + 2
+                        radius: Theme.radiusLarge
+                        color: productMouse.pressed ? Theme.primaryContainer : Theme.surface
+                        border.width: 1
+                        border.color: Theme.cardBorder
+                        scale: productMouse.pressed ? 0.98 : 1.0
+
+                        Behavior on color { ColorAnimation { duration: Theme.animationFast } }
+                        Behavior on scale { NumberAnimation { duration: 90 } }
+
+                        ColumnLayout {
+                            anchors.fill: parent
+                            anchors.margins: Theme.spacingSmall + 2
+                            spacing: 2
+
+                            Rectangle {
+                                Layout.preferredWidth: 40
+                                Layout.preferredHeight: 40
+                                radius: Theme.radiusMedium
+                                color: Theme.primaryContainer
+
+                                Text {
+                                    anchors.centerIn: parent
+                                    text: (modelData.name || "?").substring(0, 1).toUpperCase()
+                                    color: Theme.onPrimaryContainer
+                                    font.pixelSize: Theme.fontTitleMedium
+                                    font.weight: Theme.weightBold
+                                }
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                Layout.topMargin: 2
+                                text: modelData.name || ""
+                                color: Theme.onSurface
+                                font.pixelSize: Theme.fontBodyMedium
+                                font.weight: Theme.weightBold
+                                elide: Text.ElideRight
+                                maximumLineCount: 2
+                                wrapMode: Text.Wrap
+                            }
+
+                            Item { Layout.fillHeight: true }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: root.money(root.unitPriceCents(modelData))
+                                      + (modelData.soldByWeight ? " /kg" : "")
+                                color: Theme.primary
+                                font.pixelSize: Theme.fontTitleMedium
+                                font.weight: Theme.weightBold
+                            }
+
+                            Text {
+                                Layout.fillWidth: true
+                                text: modelData.soldByWeight
+                                      ? qsTr("%1 g en stock").arg(modelData.quantity || 0)
+                                      : qsTr("%1 en stock").arg(modelData.quantity || 0)
+                                color: Theme.textMuted
+                                font.pixelSize: Theme.fontLabelSmall
+                                elide: Text.ElideRight
+                            }
+                        }
+
+                        Rectangle {
+                            anchors.right: parent.right
+                            anchors.bottom: parent.bottom
+                            anchors.margins: Theme.spacingSmall
+                            width: 36
+                            height: 36
+                            radius: width / 2
+                            color: Theme.primary
+
+                            Text {
+                                anchors.centerIn: parent
+                                text: "+"
+                                color: Theme.onPrimary
+                                font.pixelSize: 22
+                                font.weight: Theme.weightBold
+                            }
+                        }
+
+                        MouseArea {
+                            id: productMouse
+                            anchors.fill: parent
+                            onClicked: root.addProduct(modelData)
+                        }
+                    }
+                }
+            }
+
+            EmptyState {
+                anchors.centerIn: parent
+                visible: productGrid.count === 0
+                icon: "cart"
+                title: searchField.text.trim().length > 0
+                       ? qsTr("Aucun produit trouvé")
+                       : qsTr("Prêt à vendre")
+                description: searchField.text.trim().length > 0
+                             ? qsTr("Essayez un autre nom ou scannez le code-barres.")
+                             : qsTr("Scannez un article ou touchez un produit pour l'ajouter au panier.")
+            }
+        }
+    }
+
+    // Floating cart summary. Tapping it opens the bottom sheet with the full
+    // line items, totals and the two large checkout actions.
+    Rectangle {
+        id: cartFab
+        visible: cartModel.count > 0
+        anchors.right: parent.right
+        anchors.bottom: parent.bottom
+        anchors.margins: Theme.spacingMedium
+        width: Math.max(168, fabRow.implicitWidth + Theme.spacingLarge)
+        height: 58
+        radius: height / 2
+        color: Theme.primary
+        scale: fabMouse.pressed ? 0.96 : 1.0
+
+        Behavior on scale { NumberAnimation { duration: 90 } }
+
+        RowLayout {
+            id: fabRow
+            anchors.centerIn: parent
+            spacing: Theme.spacingSmall
+
+            M3Icon {
+                Layout.preferredWidth: 22
+                Layout.preferredHeight: 22
+                kind: "cart"
+                color: Theme.onPrimary
+            }
+
+            Rectangle {
+                Layout.preferredWidth: 24
+                Layout.preferredHeight: 24
+                radius: 12
+                color: Theme.onPrimary
+                Text {
+                    anchors.centerIn: parent
+                    text: root.cartItemCount
+                    color: Theme.primary
+                    font.pixelSize: Theme.fontLabelMedium
+                    font.weight: Theme.weightBold
+                }
+            }
+
+            Text {
+                text: root.money(root.cartTotalCents)
+                color: Theme.onPrimary
+                font.pixelSize: Theme.fontTitleMedium
+                font.weight: Theme.weightBold
+            }
+        }
+
+        MouseArea {
+            id: fabMouse
+            anchors.fill: parent
+            onClicked: cartSheet.open()
+        }
+    }
+
+    Popup {
+        id: cartSheet
+        parent: Overlay.overlay
+        width: parent ? parent.width : 0
+        height: parent ? Math.min(parent.height * 0.84, 680) : 0
+        x: 0
+        y: parent ? parent.height - height : 0
+        modal: true
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        padding: 0
+        background: Rectangle {
+            color: Theme.surface
+            radius: Theme.radiusExtraLarge
+            border.width: 1
+            border.color: Theme.cardBorder
+        }
+
+        contentItem: ColumnLayout {
+            anchors.fill: parent
+            anchors.margins: Theme.spacingMedium
+            spacing: Theme.spacingSmall
+
+            Rectangle {
+                Layout.alignment: Qt.AlignHCenter
+                Layout.preferredWidth: 44
+                Layout.preferredHeight: 5
+                radius: 3
+                color: Theme.outline
             }
 
             RowLayout {
-                id: cartHeader
-                anchors.left: parent.left
-                anchors.right: parent.right
-                anchors.top: parent.top
-                anchors.leftMargin: Theme.spacingMedium
-                anchors.rightMargin: Theme.spacingMedium
-                anchors.topMargin: Theme.spacingMedium
+                Layout.fillWidth: true
 
-                Label {
+                Text {
                     Layout.fillWidth: true
                     text: qsTr("Panier")
-                    font.bold: true
-                    font.pixelSize: Theme.fontSubtitle
-                    color: Theme.text
+                    color: Theme.onSurface
+                    font.pixelSize: Theme.fontTitleLarge
+                    font.weight: Theme.weightBold
                 }
 
-                Label {
+                Text {
                     text: qsTr("%1 article(s)").arg(root.cartItemCount)
-                    font.pixelSize: Theme.fontCaption
                     color: Theme.textMuted
+                    font.pixelSize: Theme.fontLabelMedium
+                }
+
+                AppButton {
+                    kind: "ghost"
+                    text: ""
+                    implicitWidth: 40
+                    implicitHeight: 40
+                    pill: true
+                    Accessible.name: qsTr("Fermer")
+                    onClicked: cartSheet.close()
+
+                    M3Icon {
+                        anchors.centerIn: parent
+                        width: 20
+                        height: 20
+                        kind: "close"
+                        color: Theme.onSurfaceVariant
+                    }
                 }
             }
 
             ListView {
                 id: cartList
-                anchors.fill: parent
-                anchors.margins: Theme.spacingMedium
-                anchors.topMargin: cartHeader.height + Theme.spacingMedium
+                Layout.fillWidth: true
+                Layout.fillHeight: true
                 clip: true
-                model: ListModel { id: cartModel }
+                model: cartModel
+                spacing: Theme.spacingSmall
 
                 delegate: Rectangle {
                     width: ListView.view.width
-                    height: 84
-                    color: "transparent"
+                    height: 74
+                    radius: Theme.radiusMedium
+                    color: Theme.surfaceContainerLow
+                    border.width: 1
+                    border.color: Theme.cardBorder
 
                     RowLayout {
                         anchors.fill: parent
@@ -516,177 +619,171 @@ Page {
                             Layout.fillWidth: true
                             spacing: 2
 
-                            Label {
+                            Text {
                                 Layout.fillWidth: true
                                 text: model.name
-                                font.bold: true
-                                color: Theme.text
+                                color: Theme.onSurface
+                                font.pixelSize: Theme.fontBodyMedium
+                                font.weight: Theme.weightBold
                                 elide: Text.ElideRight
                             }
 
-                            Label {
+                            Text {
                                 Layout.fillWidth: true
                                 text: model.unitKind === "weight"
-                                      ? model.name + " — " + model.quantity + " غ"
+                                      ? model.quantity + " g"
                                       : root.money(model.unitPriceCents) + " × " + model.quantity
-                                font.pixelSize: Theme.fontCaption
                                 color: Theme.textMuted
+                                font.pixelSize: Theme.fontLabelSmall
+                                elide: Text.ElideRight
                             }
                         }
 
                         AppButton {
                             kind: "secondary"
                             text: "−"
-                            implicitWidth: 44
-                            implicitHeight: 44
+                            implicitWidth: 38
+                            implicitHeight: 38
+                            pill: true
                             visible: model.unitKind !== "weight"
                             onClicked: root.changeQuantity(index, -1)
                         }
 
-                        Label {
+                        Text {
                             text: model.quantity
-                            Layout.preferredWidth: 28
+                            Layout.preferredWidth: 26
                             horizontalAlignment: Text.AlignHCenter
-                            font.bold: true
-                            color: Theme.text
+                            color: Theme.onSurface
+                            font.pixelSize: Theme.fontBodyMedium
+                            font.weight: Theme.weightBold
                         }
 
                         AppButton {
                             kind: "secondary"
                             text: "+"
-                            implicitWidth: 44
-                            implicitHeight: 44
+                            implicitWidth: 38
+                            implicitHeight: 38
+                            pill: true
                             visible: model.unitKind !== "weight"
                             onClicked: root.changeQuantity(index, 1)
                         }
 
-                        Label {
+                        Text {
                             text: model.unitKind === "weight"
                                   ? root.money(Math.floor(model.unitPriceCents * model.quantity / 1000))
                                   : root.money(model.unitPriceCents * model.quantity)
-                            Layout.preferredWidth: 76
+                            Layout.preferredWidth: 70
                             horizontalAlignment: Text.AlignRight
-                            font.bold: true
-                            color: Theme.text
+                            color: Theme.onSurface
+                            font.pixelSize: Theme.fontBodyMedium
+                            font.weight: Theme.weightBold
                         }
 
                         AppButton {
-                            kind: "danger"
-                            text: "×"
-                            implicitWidth: 42
-                            implicitHeight: 42
+                            kind: "ghost"
+                            text: ""
+                            implicitWidth: 34
+                            implicitHeight: 34
+                            pill: true
+                            Accessible.name: qsTr("Retirer")
                             onClicked: root.removeItem(index)
+
+                            M3Icon {
+                                anchors.centerIn: parent
+                                width: 17
+                                height: 17
+                                kind: "close"
+                                color: Theme.error
+                            }
                         }
                     }
-
-                    Rectangle {
-                        anchors.left: parent.left
-                        anchors.right: parent.right
-                        anchors.bottom: parent.bottom
-                        height: 1
-                        color: Theme.divider
-                    }
                 }
             }
 
-            Label {
-                anchors.centerIn: parent
-                visible: cartModel.count === 0
+            Text {
+                Layout.fillWidth: true
+                horizontalAlignment: Text.AlignHCenter
+                visible: cartList.count === 0
                 text: qsTr("Le panier est vide")
                 color: Theme.textMuted
-                font.pixelSize: Theme.fontSubtitle
-            }
-        }
-
-        Pane {
-            Layout.fillWidth: true
-            padding: Theme.spacingMedium
-            background: Rectangle {
-                color: Theme.surface
-                radius: Theme.radiusLarge
-                border.color: Theme.border
+                font.pixelSize: Theme.fontBodyMedium
             }
 
-            ColumnLayout {
-                anchors.fill: parent
+            Rectangle {
+                Layout.fillWidth: true
+                Layout.preferredHeight: 1
+                color: Theme.divider
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
+
+                Text {
+                    text: qsTr("Total")
+                    color: Theme.textMuted
+                    font.pixelSize: Theme.fontBodyLarge
+                }
+
+                Item { Layout.fillWidth: true }
+
+                Text {
+                    id: totalValue
+                    text: root.money(root.cartTotalCents)
+                    color: Theme.primary
+                    font.pixelSize: Theme.fontHeadlineSmall
+                    font.weight: Theme.weightBold
+                    transformOrigin: Item.Center
+                }
+            }
+
+            Text {
+                Layout.fillWidth: true
+                wrapMode: Text.WordWrap
+                visible: text.length > 0
+                text: root.printRequested && backend.printerStatus.length > 0
+                      ? backend.printerStatus
+                      : root.checkoutStatus
+                color: root.printRequested
+                       ? Theme.textMuted
+                       : (root.checkoutOk ? Theme.success : Theme.error)
+                font.pixelSize: Theme.fontBodyMedium
+            }
+
+            RowLayout {
+                Layout.fillWidth: true
                 spacing: Theme.spacingSmall
 
-                Rectangle {
+                AppButton {
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 1
-                    color: Theme.divider
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-
-                    Label {
-                        text: qsTr("Total")
-                        font.pixelSize: Theme.fontSubtitle
-                        color: Theme.textMuted
-                    }
-
-                    Item {
-                        Layout.fillWidth: true
-                    }
-
-                    Label {
-                        id: totalValue
-                        text: root.money(root.cartTotalCents)
-                        font.pixelSize: 28
-                        font.bold: true
-                        color: Theme.primary
-                        transformOrigin: Item.Center
-                    }
-                }
-
-                Label {
-                    Layout.fillWidth: true
-                    wrapMode: Text.WordWrap
-                    visible: text.length > 0
-                    text: root.printRequested && backend.printerStatus.length > 0
-                          ? backend.printerStatus
-                          : root.checkoutStatus
-                    color: root.printRequested
-                           ? Theme.textMuted
-                           : (root.checkoutOk ? Theme.success : Theme.error)
-                    font.pixelSize: Theme.fontBody
-                }
-
-                RowLayout {
-                    Layout.fillWidth: true
-                    spacing: Theme.spacingSmall
-
-                    AppButton {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 58
-                        text: qsTr("Payer")
-                        font.pixelSize: 16
-                        enabled: cartModel.count > 0
-                        onClicked: root.checkout()
-                    }
-
-                    AppButton {
-                        Layout.fillWidth: true
-                        Layout.preferredHeight: 58
-                        kind: "secondary"
-                        text: qsTr("Crédit")
-                        font.pixelSize: 16
-                        enabled: cartModel.count > 0
-                        onClicked: root.openCreditDialog()
-                    }
+                    Layout.preferredHeight: 58
+                    pill: true
+                    text: qsTr("Payer")
+                    font.pixelSize: Theme.fontTitleMedium
+                    enabled: cartModel.count > 0
+                    onClicked: root.checkout()
                 }
 
                 AppButton {
                     Layout.fillWidth: true
+                    Layout.preferredHeight: 58
                     kind: "secondary"
-                    visible: backend.lastSaleId > 0 && !root.creditSaleCompleted
-                    text: qsTr("Imprimer le ticket")
-                    onClicked: {
-                        root.printRequested = true
-                        root.checkoutStatus = qsTr("Impression en cours…")
-                        backend.printReceipt(backend.lastSaleId)
-                    }
+                    pill: true
+                    text: qsTr("Crédit")
+                    font.pixelSize: Theme.fontTitleMedium
+                    enabled: cartModel.count > 0
+                    onClicked: root.openCreditDialog()
+                }
+            }
+
+            AppButton {
+                Layout.fillWidth: true
+                kind: "tonal"
+                visible: backend.lastSaleId > 0 && !root.creditSaleCompleted
+                text: qsTr("Imprimer le ticket")
+                onClicked: {
+                    root.printRequested = true
+                    root.checkoutStatus = qsTr("Impression en cours…")
+                    backend.printReceipt(backend.lastSaleId)
                 }
             }
         }

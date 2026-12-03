@@ -21,8 +21,10 @@
 #include <QSqlError>
 #include <QSqlQuery>
 #include <QSet>
+#include <QRunnable>
 #include <QStandardPaths>
 #include <QThread>
+#include <QThreadPool>
 #include <QTimer>
 #include <QUrl>
 #include <QUrlQuery>
@@ -39,13 +41,16 @@
 #endif
 
 #if defined(Q_OS_ANDROID)
-#include <QFuture>
 #include <QPointer>
 #include <QVideoFrame>
 #include <QVideoSink>
-#include <QtConcurrent>
-#include <ReadBarcode.h>
 #include <atomic>
+#if __has_include(<ReadBarcode.h>)
+#include <ReadBarcode.h>
+#define MAHALI_HAS_ZXING 1
+#else
+#define MAHALI_HAS_ZXING 0
+#endif
 #include <QBluetoothAddress>
 #include <QBluetoothDeviceDiscoveryAgent>
 #include <QBluetoothDeviceInfo>
@@ -79,20 +84,46 @@
 #include "network/sync_coordinator.h"
 #include "network/sync_protocol.h"
 
+// A tiny QRunnable wrapper, so the decoder needs only QtCore. Using
+// QtConcurrent here forced an extra Qt module on every Android kit, which is
+// exactly the kind of dependency that breaks someone else's build.
+class FunctionRunnable : public QRunnable
+{
+public:
+    explicit FunctionRunnable(std::function<void()> function)
+        : m_function(std::move(function))
+    {
+        setAutoDelete(true);
+    }
+
+    void run() override
+    {
+        m_function();
+    }
+
+private:
+    std::function<void()> m_function;
+};
+
 // Decodes frames from the QML VideoSink. The sink emits every preview frame;
-// only every fifth one is converted, and the actual ZXing read runs on the
-// global thread pool. A single in-flight read is enough at camera frame rates.
-#if defined(Q_OS_ANDROID)
+// only every fifth one is converted, and the actual ZXing read runs on a
+// single-thread pool owned by this scanner. A single in-flight read is enough
+// at camera frame rates.
+#if defined(Q_OS_ANDROID) && MAHALI_HAS_ZXING
 class BarcodeScanner
 {
 public:
-    BarcodeScanner() = default;
+    BarcodeScanner()
+    {
+        m_pool.setMaxThreadCount(1);
+    }
+
     ~BarcodeScanner()
     {
+        // Wait for whatever is already decoding before the members it touches
+        // disappear. The queued result callback is removed with m_context.
         stop();
-        if (m_decodeFuture.isRunning()) {
-            m_decodeFuture.waitForFinished();
-        }
+        m_pool.waitForDone();
     }
 
     void start(QObject* videoSink, std::function<void(const QString&)> callback)
@@ -129,7 +160,7 @@ private:
         if (!frame.isValid()) {
             return;
         }
-        if (++m_frameCounter % 5 != 0) {
+        if (++m_frameCounter % 3 != 0) {
             return;
         }
         if (m_decoding.exchange(true)) {
@@ -143,7 +174,7 @@ private:
         }
 
         const quint64 generation = m_generation;
-        m_decodeFuture = QtConcurrent::run([this, image, generation]() {
+        m_pool.start(new FunctionRunnable([this, image, generation]() {
             QString text;
             QImage working = image;
             // A full-resolution preview is more than ZXing needs and makes the
@@ -155,6 +186,12 @@ private:
             const QImage gray = working.convertToFormat(QImage::Format_Grayscale8);
             ZXing::ReaderOptions options;
             options.setTryHarder(true);
+            // A shop phone is often held at an angle and against a reflective
+            // label or a dark screen. Rotated, inverted and downscaled passes
+            // materially improve first-scan success.
+            options.setTryRotate(true);
+            options.setTryInvert(true);
+            options.setTryDownscale(true);
             const ZXing::Result result = ZXing::ReadBarcode(
                 ZXing::ImageView(gray.constBits(), gray.width(), gray.height(),
                                  ZXing::ImageFormat::Lum,
@@ -178,13 +215,13 @@ private:
                     }
                 },
                 Qt::QueuedConnection);
-        });
+        }));
     }
 
     QPointer<QVideoSink> m_sink;
     QObject m_context;
     QMetaObject::Connection m_connection;
-    QFuture<void> m_decodeFuture;
+    QThreadPool m_pool;
     std::atomic_bool m_decoding{false};
     quint64 m_generation = 0;
     int m_frameCounter = 0;

@@ -34,21 +34,6 @@ Page {
         return iso.replace("T", " ").substring(0, 16)
     }
 
-    header: ToolBar {
-        background: Rectangle { color: Theme.surface }
-
-        Label {
-            anchors.fill: parent
-            anchors.leftMargin: Theme.spacingMedium
-            anchors.rightMargin: Theme.spacingMedium
-            verticalAlignment: Text.AlignVCenter
-            text: qsTr("Achats")
-            font.bold: true
-            font.pixelSize: Theme.fontTitle
-            color: Theme.text
-        }
-    }
-
     CameraDialog {
         id: cameraDialog
         onPhotoSaved: backend.refreshSupplierInvoices()
